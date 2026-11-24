@@ -24,6 +24,8 @@ namespace greeter {
   struct GreeterPreferences {
     std::optional<std::string> defaultSession;
     std::optional<std::string> defaultUser;
+    // Last user that logged in (sync.toml [user] last); below --user and [user].default.
+    std::optional<std::string> lastUser;
     std::optional<std::string> session;
     std::optional<std::string> scheme;
     std::optional<std::string> output;

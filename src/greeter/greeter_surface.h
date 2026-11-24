@@ -180,7 +180,7 @@ private:
   void reconcileKeyboardFocus();
   [[nodiscard]] bool ownsInputArea(const InputArea* area) const;
   [[nodiscard]] bool showsUserDropdown() const noexcept;
-  void savePreferences() const;
+  void savePreferences(bool rememberUser = false) const;
   void buildSchemeNames();
   void applyScheme(std::size_t schemeIndex);
   void applyConfiguredWallpaper();

@@ -983,6 +983,7 @@ namespace greeter::secure_sync {
         }
       }
       if (sync.sessionLast.has_value()
+          || sync.userLast.has_value()
           || sync.sessionPowerSuspend.has_value()
           || sync.sessionPowerReboot.has_value()
           || sync.sessionPowerShutdown.has_value()
