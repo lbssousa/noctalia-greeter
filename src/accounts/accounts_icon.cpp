@@ -65,6 +65,37 @@ namespace accounts {
       return value;
     }
 
+    // Object path of uid in org.freedesktop.Accounts, after checking that the
+    // object really is that uid.
+    std::optional<std::string> userObjectPathForUid(GDBusConnection* connection, const uid_t uid) {
+      GError* error = nullptr;
+      GVariant* result = g_dbus_connection_call_sync(
+          connection, "org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
+          "FindUserById", g_variant_new("(x)", static_cast<gint64>(uid)), G_VARIANT_TYPE("(o)"),
+          G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &error
+      );
+      if (result == nullptr) {
+        if (error != nullptr) {
+          g_error_free(error);
+        }
+        return std::nullopt;
+      }
+
+      const char* userPath = nullptr;
+      g_variant_get(result, "(&o)", &userPath);
+      const std::string userObjectPath = userPath != nullptr ? userPath : "";
+      g_variant_unref(result);
+      if (userObjectPath.empty()) {
+        return std::nullopt;
+      }
+
+      const std::optional<std::uint64_t> reportedUid = dbusUserUint64Property(connection, userObjectPath.c_str(), "Uid");
+      if (!reportedUid.has_value() || static_cast<uid_t>(*reportedUid) != uid) {
+        return std::nullopt;
+      }
+      return userObjectPath;
+    }
+
     [[nodiscard]] bool iconPathReadable(const std::string& path) {
       std::error_code ec;
       return !path.empty() && std::filesystem::is_regular_file(path, ec) && !ec;
@@ -147,41 +178,45 @@ namespace accounts {
       return std::nullopt;
     }
 
-    GVariant* result = g_dbus_connection_call_sync(
-        connection, "org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts", "FindUserById",
-        g_variant_new("(x)", static_cast<gint64>(uid)), G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 5000, nullptr,
-        &error
-    );
-    if (result == nullptr) {
-      if (error != nullptr) {
-        g_error_free(error);
-      }
+    const std::optional<std::string> userObjectPath = userObjectPathForUid(connection, uid);
+    if (!userObjectPath.has_value()) {
       g_object_unref(connection);
       return std::nullopt;
     }
 
-    const char* userPath = nullptr;
-    g_variant_get(result, "(&o)", &userPath);
-    const std::string userObjectPath = userPath != nullptr ? userPath : "";
-    g_variant_unref(result);
-    if (userObjectPath.empty()) {
-      g_object_unref(connection);
-      return std::nullopt;
-    }
-
-    const std::optional<std::uint64_t> reportedUid = dbusUserUint64Property(connection, userObjectPath.c_str(), "Uid");
-    if (!reportedUid.has_value() || static_cast<uid_t>(*reportedUid) != uid) {
-      g_object_unref(connection);
-      return std::nullopt;
-    }
-
-    const std::optional<std::string> iconFile = dbusUserStringProperty(connection, userObjectPath.c_str(), "IconFile");
+    const std::optional<std::string> iconFile = dbusUserStringProperty(connection, userObjectPath->c_str(), "IconFile");
     g_object_unref(connection);
 
     if (!iconFile.has_value() || !iconPathReadable(*iconFile)) {
       return std::nullopt;
     }
     return iconFile;
+  }
+
+  bool passwordSetAtLogin(const uid_t uid) {
+    // accountsservice: 0 = regular, 1 = SetAtLogin, 2 = none.
+    constexpr std::int32_t kPasswordModeSetAtLogin = 1;
+
+    GError* error = nullptr;
+    GDBusConnection* connection = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &error);
+    if (connection == nullptr) {
+      if (error != nullptr) {
+        g_error_free(error);
+      }
+      return false;
+    }
+
+    bool setAtLogin = false;
+    if (const auto userObjectPath = userObjectPathForUid(connection, uid)) {
+      if (const auto property = dbusUserProperty(connection, userObjectPath->c_str(), "PasswordMode")) {
+        if (g_variant_is_of_type(*property, G_VARIANT_TYPE_INT32)) {
+          setAtLogin = g_variant_get_int32(*property) == kPasswordModeSetAtLogin;
+        }
+        g_variant_unref(*property);
+      }
+    }
+    g_object_unref(connection);
+    return setAtLogin;
   }
 
 } // namespace accounts
