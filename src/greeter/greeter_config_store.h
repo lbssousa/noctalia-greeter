@@ -44,6 +44,8 @@ namespace greeter::config {
     std::optional<std::string> sessionLast;
 
     std::optional<std::string> userDefault;
+    // Runtime key: only read from sync.toml; stripped on greeter.toml write.
+    std::optional<std::string> userLast;
 
     // Declarative scheme (overrides sync.toml last scheme when set).
     std::optional<std::string> appearanceScheme;
@@ -97,6 +99,8 @@ namespace greeter::config {
   // Sync + UI mutable file (sync.toml). Never managed by Nix. Loses to greeter.toml.
   struct GreeterSyncFile {
     std::optional<std::string> sessionLast;
+    // Last user that logged in successfully.
+    std::optional<std::string> userLast;
     std::optional<std::string> appearanceScheme;
     std::optional<std::string> outputLayout;
     std::optional<std::string> outputTransforms;

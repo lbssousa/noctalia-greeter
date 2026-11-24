@@ -41,11 +41,12 @@ wallpapers are supported for both default and per-output paths.
 
 ## Keys the greeter remembers
 
-When you change the selected session or color scheme on the login screen, the greeter writes:
+When you change the selected session or color scheme on the login screen, or log in, the greeter writes:
 
 | Key in `sync.toml` | Purpose |
 |--------------------|---------|
 | `[session].last` | Last Wayland session selected, using its desktop-entry `Name=` |
+| `[user].last` | Last user that logged in successfully; selected on startup when still in the user list |
 | `[appearance].scheme` | Last color scheme selected, unless `greeter.toml` pins one |
 
 Appearance Sync sets the scheme to **Synced** while preserving the last session and existing session commands.
@@ -168,7 +169,7 @@ default = "alice"
 
 You can instead pass `--user alice` after the session wrapper's `--`. Use the exact login name from `/etc/passwd`. **Esc** or the back button returns to the user list.
 
-Resolution order is command-line `--user`, then `[user].default`, then the user picker.
+Resolution order is command-line `--user`, then `[user].default`, then the last user that logged in (`[user].last` in `sync.toml`), then the user picker.
 
 ## Clock
 
