@@ -730,7 +730,8 @@ void GreeterSurface::initialize(RenderContext* context) {
 }
 
 void GreeterSurface::applyInitialUserSelection() {
-  const auto initialUser = greeter::resolveInitialUserName(greeter::loadGreeterPreferences());
+  const greeter::GreeterPreferences prefs = greeter::loadGreeterPreferences();
+  const auto initialUser = greeter::resolveInitialUserName(prefs);
   if (initialUser.has_value()) {
     for (std::size_t i = 0; i < m_users.size(); ++i) {
       if (m_users[i] == *initialUser) {
@@ -760,6 +761,23 @@ void GreeterSurface::applyInitialUserSelection() {
     }
     kLog.info("default_user '{}' not in user list; opening password step anyway", *initialUser);
     return;
+  }
+
+  // Last user that logged in; unlike [user].default, skipped when the account
+  // is no longer in the picker.
+  if (prefs.lastUser.has_value() && !prefs.lastUser->empty()) {
+    for (std::size_t i = 0; i < m_users.size(); ++i) {
+      if (m_users[i] == *prefs.lastUser) {
+        m_selectedUser = i;
+        setUsername(m_users[i]);
+        m_passwordVisible = true;
+        m_password.clear();
+        if (m_passwordField != nullptr) {
+          m_passwordField->setValue("");
+        }
+        return;
+      }
+    }
   }
 
   if (m_users.size() == 1) {
@@ -1761,7 +1779,7 @@ void GreeterSurface::beginSessionStart() {
   m_setAtLoginFlow = false;
   restorePasswordPrompt();
 
-  savePreferences();
+  savePreferences(true);
 
   if (m_greetdClient == nullptr) {
     kLog.error("no greetd client to start session");
@@ -2339,8 +2357,11 @@ void GreeterSurface::loadPreferences() {
   m_clockDateFontSize = prefs.clockDateFontSize;
 }
 
-void GreeterSurface::savePreferences() const {
+void GreeterSurface::savePreferences(bool rememberUser) const {
   greeter::GreeterPreferences prefs;
+  if (rememberUser && !m_username.empty()) {
+    prefs.lastUser = m_username;
+  }
   if (m_selectedSession < m_sessions.size()) {
     prefs.session = m_sessions[m_selectedSession].name;
   }

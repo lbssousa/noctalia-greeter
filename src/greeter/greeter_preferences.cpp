@@ -405,6 +405,7 @@ namespace greeter {
     GreeterPreferences prefs;
     prefs.defaultSession = file.sessionDefault;
     prefs.defaultUser = file.userDefault;
+    prefs.lastUser = sync.userLast;
     prefs.session = sync.sessionLast;
     // greeter.toml is declarative and wins; sync.toml only carries the last UI pick.
     prefs.scheme = file.appearanceScheme.has_value() ? file.appearanceScheme : sync.appearanceScheme;
@@ -536,6 +537,11 @@ namespace greeter {
       sync.sessionLast = *prefs.session;
     } else {
       sync.sessionLast.reset();
+    }
+
+    // Only a successful login sets it; session/scheme changes keep the saved user.
+    if (prefs.lastUser.has_value() && !prefs.lastUser->empty()) {
+      sync.userLast = *prefs.lastUser;
     }
 
     if (prefs.scheme.has_value() && !prefs.scheme->empty()) {

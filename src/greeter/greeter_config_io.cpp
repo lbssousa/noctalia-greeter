@@ -61,7 +61,7 @@ namespace {
     return key == "default" || key == "last" || key == "power" || key == "actions";
   }
 
-  [[nodiscard]] bool isKnownUserKey(std::string_view key) { return key == "default"; }
+  [[nodiscard]] bool isKnownUserKey(std::string_view key) { return key == "default" || key == "last"; }
 
   [[nodiscard]] bool isKnownAppearanceKey(std::string_view key) {
     return key == "scheme"
@@ -246,7 +246,11 @@ namespace {
             warnUnknownSectionKey(path, keyView, entryView);
             continue;
           }
-          config.userDefault = stringValue(entryNode);
+          if (entryView == "default") {
+            config.userDefault = stringValue(entryNode);
+          } else if (entryView == "last") {
+            config.userLast = stringValue(entryNode);
+          }
         } else if (keyView == "appearance") {
           if (!isKnownAppearanceKey(entryView)) {
             warnUnknownSectionKey(path, keyView, entryView);
@@ -842,6 +846,14 @@ namespace {
       root.insert("session", std::move(session));
     }
 
+    toml::table user;
+    insertString(user, "last", sync.userLast, [](toml::table& table, std::string_view key, const std::string& value) {
+      table.insert_or_assign(std::string(key), value);
+    });
+    if (!user.empty()) {
+      root.insert("user", std::move(user));
+    }
+
     toml::table appearance = buildAppearanceTomlTable(sync.appearance);
     insertString(
         appearance, "scheme", sync.appearanceScheme,
@@ -913,6 +925,7 @@ namespace {
     const greeter::config::GreeterConfigFile full = parseConfig(root, path);
     greeter::config::GreeterSyncFile sync;
     sync.sessionLast = full.sessionLast;
+    sync.userLast = full.userLast;
     sync.appearanceScheme = full.appearanceScheme;
     sync.outputLayout = full.outputLayout;
     sync.outputTransforms = full.outputTransforms;
@@ -1080,9 +1093,10 @@ namespace greeter::config {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
 
-    // Declarative file only — the last-used session lives in sync.toml.
+    // Declarative file only — the last-used session and user live in sync.toml.
     GreeterConfigFile declarative = config;
     declarative.sessionLast.reset();
+    declarative.userLast.reset();
 
     const toml::table table = buildTomlTable(declarative);
 
