@@ -21,4 +21,9 @@ namespace accounts {
   // Returns a readable IconFile path for uid from org.freedesktop.Accounts.
   [[nodiscard]] std::optional<std::string> iconFileForUid(uid_t uid);
 
+  // True when org.freedesktop.Accounts reports PasswordMode SetAtLogin for
+  // uid: the password is expired and must be chosen at login (GNOME's
+  // "set password at next login", i.e. an empty, expired password).
+  [[nodiscard]] bool passwordSetAtLogin(uid_t uid);
+
 } // namespace accounts

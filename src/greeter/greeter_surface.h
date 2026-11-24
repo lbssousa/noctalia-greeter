@@ -113,6 +113,9 @@ private:
   [[nodiscard]] bool resetAuthSession();
   void clearPasswordInput();
   void updateStatus(const std::string& text, bool isError);
+  void showPamPrompt(const std::string& prompt, bool secret);
+  void restorePasswordPrompt();
+  void refreshSetAtLogin();
   void toggleUserMenu();
   void openUserMenu();
   void toggleSessionMenu();
@@ -267,6 +270,9 @@ private:
   bool m_authCancelRequested = false;
   bool m_secretPromptWaiting = false; // greetd wants secret input from the user
   bool m_hasPendingResponse = false;  // user-supplied input armed for next prompt
+  bool m_statusErrorSinceSubmit = false; // a PAM error arrived after the last answer
+  bool m_selectedSetAtLogin = false; // selected user has no password yet (expired)
+  bool m_setAtLoginFlow = false;     // conversation that sets that first password
   std::string m_pendingResponse;
   std::deque<AuthRequest> m_pendingReplies;
   std::function<void()> m_onExitRequested;

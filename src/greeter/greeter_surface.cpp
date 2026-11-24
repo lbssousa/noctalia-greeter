@@ -45,6 +45,7 @@
 #include <nlohmann/json.hpp>
 #include <pwd.h>
 #include <sstream>
+#include <string_view>
 #include <sys/types.h>
 #include <unordered_set>
 #include <wayland-client.h>
@@ -79,6 +80,47 @@ namespace {
 
   constexpr std::size_t kUserDropdownMaxVisibleRows = 8;
   constexpr std::size_t kSelectorMenuMaxVisibleRows = 8;
+  constexpr std::string_view kPasswordPlaceholder = "Type password";
+  constexpr std::string_view kSetAtLoginHint = "Primeiro acesso: tecle Enter para definir sua senha.";
+  constexpr std::string_view kSetAtLoginStatus = "Primeiro acesso: defina sua senha.";
+
+  // greetd reports PAM failures as "pam_<function>: <CODE>". Turn the common
+  // ones into a sentence (the system is pt_BR); anything else is shown as is.
+  [[nodiscard]] std::string humanAuthError(std::string_view description) {
+    const auto sep = description.find(": ");
+    if (sep == std::string_view::npos) {
+      return std::string(description);
+    }
+    const std::string_view function = description.substr(0, sep);
+    const std::string_view code = description.substr(sep + 2);
+    const bool changing = function == "pam_chauthtok";
+
+    if (code == "AUTH_ERR" || code == "AUTHINFO_UNAVAIL") {
+      return changing ? "Senha atual incorreta. A senha não foi trocada." : "Senha incorreta.";
+    }
+    if (code == "TRY_AGAIN") {
+      return "As novas senhas não conferem. A senha não foi trocada.";
+    }
+    if (code == "AUTHTOK_ERR" || code == "AUTHTOK_RECOVERY_ERR") {
+      return "A nova senha foi recusada. Escolha outra.";
+    }
+    if (code == "PERM_DENIED") {
+      return changing ? "A troca de senha não foi permitida." : "Acesso negado.";
+    }
+    if (code == "NEW_AUTHTOK_REQD") {
+      return "Sua senha expirou e precisa ser trocada.";
+    }
+    if (code == "ACCT_EXPIRED") {
+      return "Esta conta expirou.";
+    }
+    if (code == "MAXTRIES") {
+      return "Tentativas demais. Aguarde um pouco e tente de novo.";
+    }
+    if (code == "USER_UNKNOWN") {
+      return "Usuário desconhecido.";
+    }
+    return std::string(description);
+  }
   const float kUserMenuPadding = Style::spaceSm();
   const float kUserMenuRowGap = Style::spaceXs();
   const float kUserMenuRowIconGap = Style::spaceSm();
@@ -342,7 +384,7 @@ void GreeterSurface::initialize(RenderContext* context) {
   m_root.addChild(std::move(panel));
 
   auto pwField = std::make_unique<Input>();
-  pwField->setPlaceholder("Type password");
+  pwField->setPlaceholder(kPasswordPlaceholder);
   pwField->setPasswordMode(true);
   pwField->setControlHeight(Style::controlHeight());
   pwField->setOnChange([this](const std::string& value) { m_password = value; });
@@ -646,6 +688,9 @@ void GreeterSurface::initialize(RenderContext* context) {
   applyScheme(m_selectedScheme);
   refreshSelectionLabels();
   applyInitialUserSelection();
+  if (m_passwordVisible) {
+    refreshSetAtLogin();
+  }
 
   if (const auto& diagnostics = greeter::config::configDiagnostics(); !diagnostics.empty()) {
     const auto& diagnostic = diagnostics.front();
@@ -1103,6 +1148,22 @@ void GreeterSurface::enterPasswordStep(std::size_t userIndex) {
   updateStatus(m_authCancelRequested || m_sharedAuthBlocked ? kAuthCancelStatus : "", false);
   notifyStateChanged();
   commitImmediateFrame(true);
+
+  // Like GDM: an account without a password goes straight to choosing one.
+  refreshSetAtLogin();
+  if (m_selectedSetAtLogin) {
+    tryAuthenticate();
+  }
+}
+
+void GreeterSurface::refreshSetAtLogin() {
+  const uid_t uid = m_selectedUser < m_userUids.size() ? m_userUids[m_selectedUser] : 0;
+  m_selectedSetAtLogin = uid != 0 && accounts::passwordSetAtLogin(uid);
+  if (m_selectedSetAtLogin) {
+    updateStatus(std::string(kSetAtLoginHint), false);
+  } else if (m_status == kSetAtLoginHint) {
+    updateStatus("", false);
+  }
 }
 
 void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
@@ -1466,7 +1527,7 @@ void GreeterSurface::tryAuthenticate() {
     commitImmediateFrame(false);
     return;
   }
-  if (m_password.empty() && !m_allowEmptyPassword) {
+  if (m_password.empty() && !m_allowEmptyPassword && !m_selectedSetAtLogin) {
     updateStatus("Enter a password", true);
     commitImmediateFrame(false);
     return;
@@ -1476,9 +1537,17 @@ void GreeterSurface::tryAuthenticate() {
     if (m_onAuthBeginRequested && !m_onAuthBeginRequested(this)) {
       return;
     }
-    // Arm the typed input (possibly empty) to answer the first secret prompt.
-    m_pendingResponse = m_password;
-    m_hasPendingResponse = true;
+    // First login of an account without a password: pam_unix skips the
+    // password prompt of an empty, expired password and goes straight to the
+    // new one, so nothing is armed; the prompts drive the field.
+    m_setAtLoginFlow = m_selectedSetAtLogin && m_password.empty();
+    if (m_setAtLoginFlow) {
+      updateStatus(std::string(kSetAtLoginStatus), false);
+    } else {
+      // Arm the typed input (possibly empty) to answer the first secret prompt.
+      m_pendingResponse = m_password;
+      m_hasPendingResponse = true;
+    }
     m_authenticating = true;
     kLog.info("greetd: create_session for '{}'", m_username);
     if (!m_greetdClient->requestCreateSession(m_username)) {
@@ -1592,8 +1661,16 @@ void GreeterSurface::handleAuthMessage(const GreetdAuthMessage& message) {
 
   if (message.type == GreetdAuthMessageType::Info || message.type == GreetdAuthMessageType::Error) {
     const bool isError = message.type == GreetdAuthMessageType::Error;
-    if (!message.message.empty()) {
+    // An info line must not hide an error from the same step, e.g. pam_unix's
+    // "you are required to change your password" followed by "Changing
+    // password for <user>." before the expired-password prompts.
+    // While setting a first password, PAM's "you must change your password"
+    // is expected; the status keeps the first-login line instead.
+    if (!message.message.empty() && !m_setAtLoginFlow && (isError || !m_statusErrorSinceSubmit)) {
       updateStatus(message.message, isError);
+    }
+    if (isError) {
+      m_statusErrorSinceSubmit = true;
     }
     if (isError) {
       clearPasswordInput();
@@ -1622,9 +1699,9 @@ void GreeterSurface::handleAuthMessage(const GreetdAuthMessage& message) {
   }
 
   m_secretPromptWaiting = true;
-  if (!message.message.empty()) {
-    updateStatus(message.message, false);
-  }
+  // Later prompts of the same conversation (current/new/retype password for
+  // an expired account) go in the field, so the status keeps PAM's notice.
+  showPamPrompt(message.message, message.type == GreetdAuthMessageType::Secret);
   syncAuthInteractivity();
   commitImmediateFrame(false);
 }
@@ -1639,6 +1716,7 @@ void GreeterSurface::postAuthResponse(const std::string& data) {
   }
   clearPasswordInput();
   m_secretPromptWaiting = false;
+  m_statusErrorSinceSubmit = false;
   m_pendingReplies.push_back(AuthRequest::PostAuthData);
   syncAuthInteractivity();
   commitImmediateFrame(false);
@@ -1680,6 +1758,8 @@ void GreeterSurface::setGreetdUnavailable(const std::string_view reason) {
 
 void GreeterSurface::beginSessionStart() {
   kLog.info("authentication successful");
+  m_setAtLoginFlow = false;
+  restorePasswordPrompt();
 
   savePreferences();
 
@@ -1763,6 +1843,8 @@ bool GreeterSurface::cancelAuthentication() {
 }
 
 bool GreeterSurface::resetAuthSession() {
+  m_setAtLoginFlow = false;
+  restorePasswordPrompt();
   if (m_greetdClient != nullptr && m_authSessionStarted) {
     if (!m_greetdClient->requestCancelSession()) {
       m_authSessionStarted = false;
@@ -1796,8 +1878,11 @@ void GreeterSurface::onAuthError(const GreetdError& error) {
   m_hasPendingResponse = false;
   m_pendingResponse.clear();
   m_pendingReplies.clear();
+  m_statusErrorSinceSubmit = false;
+  m_setAtLoginFlow = false;
   clearPasswordInput();
-  updateStatus(error.description, true);
+  restorePasswordPrompt();
+  updateStatus(humanAuthError(error.description), true);
   kLog.warn("authentication failed: {}", error.description);
   if (!resetAuthSession()) {
     return;
@@ -1826,6 +1911,29 @@ void GreeterSurface::updateStatus(const std::string& text, bool isError) {
     m_statusLabel->setText(text);
     m_statusLabel->setColor(colorForRole(isError ? ColorRole::Error : ColorRole::OnSurfaceVariant));
   }
+  requestLayout();
+}
+
+void GreeterSurface::showPamPrompt(const std::string& prompt, bool secret) {
+  if (m_passwordField == nullptr) {
+    return;
+  }
+  // "New password: " → "New password".
+  std::string_view text = prompt;
+  while (!text.empty() && (text.back() == ' ' || text.back() == ':')) {
+    text.remove_suffix(1);
+  }
+  m_passwordField->setPlaceholder(text.empty() ? kPasswordPlaceholder : text);
+  m_passwordField->setPasswordMode(secret);
+  requestLayout();
+}
+
+void GreeterSurface::restorePasswordPrompt() {
+  if (m_passwordField == nullptr) {
+    return;
+  }
+  m_passwordField->setPlaceholder(kPasswordPlaceholder);
+  m_passwordField->setPasswordMode(true);
   requestLayout();
 }
 
