@@ -305,6 +305,7 @@ noctalia_greeter_compositor_executable = executable('noctalia-greeter-compositor
     'src/compositor/output_render.c',
     'src/compositor/pointer_config.c',
     'src/compositor/system_keyboard_config.c',
+    'src/compositor/vt_console.c',
     'src/config/output_identity.c',
     'src/core/log.cpp',
     'src/greeter/greeter_config_io.cpp',
@@ -500,6 +501,19 @@ drm_device_filter_test = executable(
 )
 
 test('drm-device-filter', drm_device_filter_test)
+
+vt_console_test = executable(
+  'vt-console-test',
+  sources: files(
+    'tests/vt_console_test.c',
+    'src/compositor/vt_console.c',
+  ),
+  include_directories: include_directories('src'),
+  c_args: ['-Wall', '-Wextra', '-Wpedantic', '-Wconversion'],
+  build_by_default: false,
+)
+
+test('vt-console', vt_console_test)
 
 output_identity_test = executable(
   'output-identity-test',
