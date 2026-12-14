@@ -5,6 +5,7 @@
 #include "compositor/output_render.h"
 #include "compositor/pointer_config.h"
 #include "compositor/system_keyboard_config.h"
+#include "compositor/vt_console.h"
 #include "config/output_identity.h"
 #include "greeter/greeter_config_io.h"
 
@@ -2725,7 +2726,11 @@ static int count_missing_display_gpus(struct wlr_session* session, const char* w
 // wlroots skips GPUs it cannot open, e.g. one still held by another DRM master at boot
 static struct wlr_backend* create_backend_with_display_gpus(struct wl_event_loop* loop, struct wlr_session** session) {
   const char* wlr_drm_devices = getenv("WLR_DRM_DEVICES");
+  bool vt_prepared = false;
   for (int attempt = 1;; ++attempt) {
+    if (!vt_prepared) {
+      vt_prepared = vt_console_prepare_for_drm();
+    }
     struct wlr_backend* backend = wlr_backend_autocreate(loop, session);
     if (attempt >= DISPLAY_GPU_WAIT_ATTEMPTS) {
       return backend;
