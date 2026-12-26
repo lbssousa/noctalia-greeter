@@ -92,6 +92,7 @@ Set these keys in `greeter.toml`. A command-line `--session` or `--user` value t
 | `[keyboard].layout` / `.variant` / `.options` / `.numlock` | XKB keymap |
 | `[auth].allow_empty_password` | Permit an empty submission to start fprintd or smartcard PAM; this does not make password and fingerprint checks run in parallel |
 | `[auth].request_timeout` | Seconds to wait for each greetd reply (`0`–`3600`, default `60`); `0` disables the watchdog |
+| `[auth].fingerprint_unlock_command` | Offered next to the password for a user who already has a session open on this seat (marked with a padlock in the user list): run as `command <user>`, it verifies that user's fingerprint with root's help and, on a match, unlocks and activates their session. It reports one word per line on standard output: `ready`, `retry`, `no-match`, `exhausted`, `unavailable` or `matched`. Unset: no fingerprint at the greeter |
 
 Display and input settings have task-oriented guides:
 

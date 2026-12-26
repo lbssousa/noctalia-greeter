@@ -457,6 +457,9 @@ namespace greeter {
     if (file.authRequestTimeoutSec.has_value()) {
       prefs.authRequestTimeoutSec = *file.authRequestTimeoutSec;
     }
+    if (file.authFingerprintUnlockCommand.has_value()) {
+      prefs.fingerprintUnlockCommand = *file.authFingerprintUnlockCommand;
+    }
     return prefs;
   }
 

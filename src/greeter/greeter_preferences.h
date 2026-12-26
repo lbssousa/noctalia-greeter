@@ -34,6 +34,8 @@ namespace greeter {
     PasswordMaskStyle passwordMaskStyle = PasswordMaskStyle::Default;
     bool allowEmptyPassword = false;
     int authRequestTimeoutSec = 60;
+    // Unlocks an open session by fingerprint: run as `command <user>` (see FingerprintHelper). Empty: off.
+    std::string fingerprintUnlockCommand;
     bool hideLogo = false;
     bool showRealNames = false;
     // UI element positioning: "hidden", "bottom-left", "bottom-right", "top-left", "top-right"

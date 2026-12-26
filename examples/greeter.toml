@@ -157,3 +157,7 @@ allow_empty_password = false
 # Seconds to wait for each greetd reply (0-3600). Keep this longer than any
 # fingerprint timeout; 0 disables the watchdog.
 request_timeout = 60
+# For a user who already has a session open on this seat (a padlock in the
+# user list): a command, run as `command <user>`, that verifies their
+# fingerprint with root's help and unlocks that session. Unset by default.
+# fingerprint_unlock_command = "greetd-switch-fprint"

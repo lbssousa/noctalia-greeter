@@ -1,6 +1,7 @@
 #pragma once
 
 #include "greetd/greetd_client.h"
+#include "greeter/fingerprint_helper.h"
 #include "render/gl_shared_context.h"
 
 #include <atomic>
@@ -53,6 +54,11 @@ private:
   void syncOutputWindows();
   void syncStateFrom(const GreeterSurface* source);
   void setActiveSurface(GreeterSurface* surface);
+  // Runs the fingerprint unlock command for the selected user while one is offered, and stops it
+  // otherwise. Called every loop iteration: cheap when nothing changed.
+  void syncFingerprint();
+  void onFingerprintReadable();
+  void broadcastFingerprintEvent(const std::string& event);
   [[nodiscard]] View* viewForWindow(GreeterWindow& window) noexcept;
   [[nodiscard]] View* viewForSurface(wl_surface* surface) noexcept;
 
@@ -61,6 +67,11 @@ private:
   std::unique_ptr<RenderContext> m_renderContext;
   std::vector<View> m_views;
   GreetdClient m_greetdClient;
+  FingerprintHelper m_fingerprint;
+  std::string m_fingerprintCommand;
+  // The user whose run ended (matched, out of attempts, no reader): not started again for them
+  // until the selection changes.
+  std::optional<std::string> m_fingerprintDoneFor;
   GreeterSurface* m_activeSurface = nullptr;
   GreeterSurface* m_authSurface = nullptr;
 

@@ -108,7 +108,7 @@ namespace {
   }
 
   [[nodiscard]] bool isKnownAuthKey(std::string_view key) {
-    return key == "allow_empty_password" || key == "request_timeout";
+    return key == "allow_empty_password" || key == "request_timeout" || key == "fingerprint_unlock_command";
   }
 
   [[nodiscard]] std::optional<std::string> stringValue(const toml::node& node) {
@@ -472,6 +472,12 @@ namespace {
             } else {
               kLog.warn("{}: invalid auth.allow_empty_password value", path.string());
             }
+          } else if (entryView == "fingerprint_unlock_command") {
+            if (const auto value = entryNode.value<std::string>()) {
+              config.authFingerprintUnlockCommand = *value;
+            } else {
+              kLog.warn("{}: invalid auth.fingerprint_unlock_command value", path.string());
+            }
           } else if (const auto timeout = authRequestTimeoutValue(entryNode)) {
             config.authRequestTimeoutSec = *timeout;
           } else {
@@ -768,13 +774,18 @@ namespace {
       root.insert("keyboard", std::move(keyboard));
     }
 
-    if (config.authAllowEmptyPassword.has_value() || config.authRequestTimeoutSec.has_value()) {
+    if (config.authAllowEmptyPassword.has_value()
+        || config.authRequestTimeoutSec.has_value()
+        || config.authFingerprintUnlockCommand.has_value()) {
       toml::table auth;
       if (config.authAllowEmptyPassword.has_value()) {
         auth.insert_or_assign("allow_empty_password", *config.authAllowEmptyPassword);
       }
       if (config.authRequestTimeoutSec.has_value()) {
         auth.insert_or_assign("request_timeout", static_cast<int64_t>(*config.authRequestTimeoutSec));
+      }
+      if (config.authFingerprintUnlockCommand.has_value()) {
+        auth.insert_or_assign("fingerprint_unlock_command", *config.authFingerprintUnlockCommand);
       }
       root.insert("auth", std::move(auth));
     }
@@ -1115,7 +1126,8 @@ namespace greeter::config {
     out << "# [output] name/use_synced_settings/layout/scale/scales/width/height/refresh_rate/transforms, "
            "[idle] timeout, [cursor] theme/size/path\n";
     out << "# [keyboard] layout/variant/options/numlock, [pointer] accel_profile/accel_speed\n";
-    out << "# [auth] allow_empty_password (bool), request_timeout (0-3600 seconds; default 60, 0 disables)\n";
+    out << "# [auth] allow_empty_password (bool), request_timeout (0-3600 seconds; default 60, 0 disables),\n";
+    out << "# fingerprint_unlock_command (string, run as `command <user>` for a user with an open session)\n";
     out << "# [clock] enabled/position/time_format/date_format/time_font_size/date_font_size\n";
     out << '\n';
     out << formatToml(table);

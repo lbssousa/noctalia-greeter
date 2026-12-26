@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -72,6 +73,12 @@ public:
   [[nodiscard]] bool cancelAuthentication();
   // True while this surface is mid-conversation with greetd.
   [[nodiscard]] bool authInProgress() const noexcept { return m_authenticating; }
+
+  // The user whose open session a fingerprint may unlock right now: on the password step (not the one
+  // that sets a first password), with a session open on this seat.
+  [[nodiscard]] std::optional<std::string> fingerprintCandidate() const;
+  // A line from the fingerprint unlock command (see FingerprintHelper), or "" once it is over.
+  void setFingerprintEvent(const std::string& event);
 
   void onPointerLeave();
   void onPointerEvent(float x, float y, std::uint32_t button, bool pressed);
@@ -236,6 +243,16 @@ private:
   Button* m_loginButton = nullptr;
   Button* m_backButton = nullptr;
   Label* m_statusLabel = nullptr;
+  // Left of the password field while the fingerprint of the selected user can unlock their session.
+  Glyph* m_fingerprintGlyph = nullptr;
+  // After the name on the password step: this user has a session open.
+  Glyph* m_subtitleLockGlyph = nullptr;
+  enum class FingerprintCue { Hidden, Ready, Error, Off };
+  FingerprintCue m_fingerprintCue = FingerprintCue::Hidden;
+  // The status line currently shows a fingerprint message (replaced by the next one, kept otherwise).
+  bool m_statusFromFingerprint = false;
+  // Users with a session open on this seat (logind), looked up with the user list.
+  std::set<std::string> m_openSessionUsers;
   RectNode* m_configErrorBanner = nullptr;
   Label* m_configErrorHeading = nullptr;
   Label* m_configErrorLabel = nullptr;
@@ -268,11 +285,11 @@ private:
   bool m_sharedAuthBlocked = false;
   bool m_authSessionStarted = false;
   bool m_authCancelRequested = false;
-  bool m_secretPromptWaiting = false; // greetd wants secret input from the user
-  bool m_hasPendingResponse = false;  // user-supplied input armed for next prompt
+  bool m_secretPromptWaiting = false;    // greetd wants secret input from the user
+  bool m_hasPendingResponse = false;     // user-supplied input armed for next prompt
   bool m_statusErrorSinceSubmit = false; // a PAM error arrived after the last answer
-  bool m_selectedSetAtLogin = false; // selected user has no password yet (expired)
-  bool m_setAtLoginFlow = false;     // conversation that sets that first password
+  bool m_selectedSetAtLogin = false;     // selected user has no password yet (expired)
+  bool m_setAtLoginFlow = false;         // conversation that sets that first password
   std::string m_pendingResponse;
   std::deque<AuthRequest> m_pendingReplies;
   std::function<void()> m_onExitRequested;
@@ -348,6 +365,7 @@ private:
   MenuScroll m_schemeMenuScroll;
   float m_menuScrollRemainder = 0.0f;
   std::vector<Label*> m_userMenuLabels;
+  std::vector<Glyph*> m_userMenuRowLocks;
   std::vector<InputArea*> m_userMenuAreas;
   std::vector<Box*> m_userMenuRows;
   std::vector<Label*> m_sessionMenuLabels;
