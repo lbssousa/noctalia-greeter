@@ -20,6 +20,8 @@ public:
   void stop();
 
   [[nodiscard]] bool active() const noexcept;
+  // One GLib iteration around the caller's poll: prepareDispatch() before it (may lower timeoutMs and
+  // fill pollFd), checkDispatch() after it, always, with pollFd.revents from poll (0 if it did not wake).
   void prepareDispatch(int& maxPriority, GPollFD& pollFd, int& timeoutMs);
   void checkDispatch(int maxPriority, GPollFD& pollFd);
 
@@ -43,4 +45,5 @@ private:
   void* m_context = nullptr;
   unsigned int m_subscription = 0;
   unsigned int m_sessionSubscription = 0;
+  bool m_prepared = false;
 };

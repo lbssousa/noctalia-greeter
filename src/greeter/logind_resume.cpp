@@ -137,22 +137,25 @@ bool LogindResumeMonitor::active() const noexcept { return m_connection != nullp
 
 void LogindResumeMonitor::prepareDispatch(int& maxPriority, GPollFD& pollFd, int& timeoutMs) {
   pollFd.fd = -1;
+  pollFd.revents = 0;
+  m_prepared = false;
   if (m_context == nullptr) {
     return;
   }
 
   auto* context = static_cast<GMainContext*>(m_context);
-  if (!g_main_context_prepare(context, &maxPriority)) {
-    if (g_main_context_pending(context)) {
-      g_main_context_dispatch(context);
-    }
+  if (!g_main_context_acquire(context)) {
     return;
   }
-
-  gint glibTimeout = timeoutMs;
-  if (!g_main_context_query(context, maxPriority, &glibTimeout, &pollFd, 1)) {
-    return;
+  // A source already ready (a D-Bus signal queued by GDBus's thread) asks for a zero timeout: the
+  // check after poll dispatches it, whether or not the descriptor woke up.
+  (void)g_main_context_prepare(context, &maxPriority);
+  gint glibTimeout = -1;
+  const gint fds = g_main_context_query(context, maxPriority, &glibTimeout, &pollFd, 1);
+  if (fds == 0) {
+    pollFd.fd = -1;
   }
+  m_prepared = true;
 
   if (glibTimeout >= 0 && (timeoutMs < 0 || glibTimeout < timeoutMs)) {
     timeoutMs = glibTimeout;
@@ -160,14 +163,16 @@ void LogindResumeMonitor::prepareDispatch(int& maxPriority, GPollFD& pollFd, int
 }
 
 void LogindResumeMonitor::checkDispatch(int maxPriority, GPollFD& pollFd) {
-  if (m_context == nullptr) {
+  if (m_context == nullptr || !m_prepared) {
     return;
   }
+  m_prepared = false;
 
   auto* context = static_cast<GMainContext*>(m_context);
-  if (g_main_context_check(context, maxPriority, &pollFd, 1)) {
+  if (g_main_context_check(context, maxPriority, pollFd.fd >= 0 ? &pollFd : nullptr, pollFd.fd >= 0 ? 1 : 0)) {
     g_main_context_dispatch(context);
   }
+  g_main_context_release(context);
 }
 
 void LogindResumeMonitor::handleResume() {

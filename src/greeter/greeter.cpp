@@ -190,6 +190,7 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
     }
 
     GPollFD glibPoll{};
+    glibPoll.fd = -1;
     int glibPriority = 0;
     int pollTimeout = timeoutMs;
     if (resumeMonitor.active()) {
@@ -228,11 +229,12 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
     }
 
     const int pollResult = poll(pfds, static_cast<nfds_t>(pollCount), pollTimeout);
+    // Always, even on timeout: a source that was already ready is dispatched here.
+    if (glibIndex >= 0) {
+      glibPoll.revents = pollResult > 0 ? static_cast<gushort>(pfds[glibIndex].revents) : 0;
+    }
+    resumeMonitor.checkDispatch(glibPriority, glibPoll);
     if (pollResult > 0) {
-      if (glibIndex >= 0 && pfds[glibIndex].revents != 0) {
-        glibPoll.revents = static_cast<gushort>(pfds[glibIndex].revents);
-        resumeMonitor.checkDispatch(glibPriority, glibPoll);
-      }
       if ((pfds[0].revents & POLLIN) != 0) {
         wl_display_read_events(display);
       } else {
