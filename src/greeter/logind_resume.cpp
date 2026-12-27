@@ -2,6 +2,9 @@
 
 #include "core/log.h"
 
+#include <string_view>
+#include <unistd.h>
+
 namespace {
   constexpr Logger kLog("logind-resume");
 
@@ -9,6 +12,8 @@ namespace {
   constexpr char kLoginObjectPath[] = "/org/freedesktop/login1";
   constexpr char kLoginInterface[] = "org.freedesktop.login1.Manager";
   constexpr char kPrepareForSleepSignal[] = "PrepareForSleep";
+  constexpr char kLoginSessionInterface[] = "org.freedesktop.login1.Session";
+  constexpr int kCallTimeoutMs = 500;
 } // namespace
 
 void LogindResumeMonitor::onPrepareForSleep(
@@ -23,11 +28,30 @@ void LogindResumeMonitor::onPrepareForSleep(
   }
 }
 
+void LogindResumeMonitor::onSessionPropertiesChanged(
+    GDBusConnection* /*connection*/, const char* /*sender*/, const char* /*objectPath*/, const char* /*interfaceName*/,
+    const char* /*signalName*/, GVariant* parameters, void* userData
+) {
+  auto* monitor = static_cast<LogindResumeMonitor*>(userData);
+  const gchar* interface = nullptr;
+  GVariant* changed = nullptr;
+  GVariantIter* invalidated = nullptr;
+  g_variant_get(parameters, "(&s@a{sv}as)", &interface, &changed, &invalidated);
+  gboolean active = FALSE;
+  if (std::string_view{interface} == kLoginSessionInterface
+      && g_variant_lookup(changed, "Active", "b", &active)
+      && monitor->m_onActiveChanged) {
+    monitor->m_onActiveChanged(active != FALSE);
+  }
+  g_variant_unref(changed);
+  g_variant_iter_free(invalidated);
+}
+
 LogindResumeMonitor::LogindResumeMonitor() = default;
 
 LogindResumeMonitor::~LogindResumeMonitor() { stop(); }
 
-bool LogindResumeMonitor::start(Callback onResume) {
+bool LogindResumeMonitor::start(Callback onResume, ActiveCallback onActiveChanged) {
   stop();
   if (!onResume) {
     return false;
@@ -59,10 +83,40 @@ bool LogindResumeMonitor::start(Callback onResume) {
   }
 
   kLog.info("watching logind PrepareForSleep to restart greeter on resume");
+  m_onActiveChanged = std::move(onActiveChanged);
+  if (m_onActiveChanged) {
+    watchOwnSession();
+  }
   return true;
 }
 
+void LogindResumeMonitor::watchOwnSession() {
+  auto* connection = static_cast<GDBusConnection*>(m_connection);
+  GError* error = nullptr;
+  GVariant* reply = g_dbus_connection_call_sync(
+      connection, kLoginBusName, kLoginObjectPath, kLoginInterface, "GetSessionByPID",
+      g_variant_new("(u)", static_cast<guint32>(::getpid())), G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE,
+      kCallTimeoutMs, nullptr, &error
+  );
+  if (reply == nullptr) {
+    kLog.debug("greeter session not found: {}", error != nullptr ? error->message : "unknown error");
+    g_clear_error(&error);
+    return;
+  }
+  const gchar* path = nullptr;
+  g_variant_get(reply, "(&o)", &path);
+  m_sessionSubscription = g_dbus_connection_signal_subscribe(
+      connection, kLoginBusName, "org.freedesktop.DBus.Properties", "PropertiesChanged", path, kLoginSessionInterface,
+      G_DBUS_SIGNAL_FLAGS_NONE, LogindResumeMonitor::onSessionPropertiesChanged, this, nullptr
+  );
+  g_variant_unref(reply);
+}
+
 void LogindResumeMonitor::stop() {
+  if (m_sessionSubscription != 0 && m_connection != nullptr) {
+    g_dbus_connection_signal_unsubscribe(static_cast<GDBusConnection*>(m_connection), m_sessionSubscription);
+    m_sessionSubscription = 0;
+  }
   if (m_subscription != 0 && m_connection != nullptr) {
     g_dbus_connection_signal_unsubscribe(static_cast<GDBusConnection*>(m_connection), m_subscription);
     m_subscription = 0;
@@ -76,6 +130,7 @@ void LogindResumeMonitor::stop() {
     m_context = nullptr;
   }
   m_onResume = nullptr;
+  m_onActiveChanged = nullptr;
 }
 
 bool LogindResumeMonitor::active() const noexcept { return m_connection != nullptr; }

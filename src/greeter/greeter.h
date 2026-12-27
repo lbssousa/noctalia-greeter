@@ -57,6 +57,7 @@ private:
   // Runs the fingerprint unlock command for the selected user while one is offered, and stops it
   // otherwise. Called every loop iteration: cheap when nothing changed.
   void syncFingerprint();
+  void onSessionActiveChanged(bool active);
   void onFingerprintReadable();
   void broadcastFingerprintEvent(const std::string& event);
   [[nodiscard]] View* viewForWindow(GreeterWindow& window) noexcept;
@@ -72,6 +73,8 @@ private:
   // The user whose run ended (matched, out of attempts, no reader): not started again for them
   // until the selection changes.
   std::optional<std::string> m_fingerprintDoneFor;
+  // Whether this greeter's session holds the seat; the reader is released while another VT is in front.
+  bool m_sessionActive = true;
   GreeterSurface* m_activeSurface = nullptr;
   GreeterSurface* m_authSurface = nullptr;
 

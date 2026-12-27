@@ -36,6 +36,9 @@ namespace greeter {
     int authRequestTimeoutSec = 60;
     // Unlocks an open session by fingerprint: run as `command <user>` (see FingerprintHelper). Empty: off.
     std::string fingerprintUnlockCommand;
+    // Padlock on users who have a session open on this seat. Off by default: anyone at the login screen
+    // sees it. The fingerprint unlock is offered only with it on.
+    bool showOpenSessions = false;
     bool hideLogo = false;
     bool showRealNames = false;
     // UI element positioning: "hidden", "bottom-left", "bottom-right", "top-left", "top-right"

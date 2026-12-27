@@ -7,7 +7,6 @@
 #include <csignal>
 #include <fcntl.h>
 #include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -15,7 +14,22 @@ namespace {
   constexpr auto kStopGrace = std::chrono::milliseconds(1500);
 } // namespace
 
-FingerprintHelper::~FingerprintHelper() { stop(); }
+FingerprintHelper::~FingerprintHelper() {
+  stop();
+  // On the way out waiting is fine: nothing is left running behind the greeter.
+  for (const auto& run : m_stopping) {
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + kStopGrace;
+    while (::waitpid(run.pid, &status, WNOHANG) == 0) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        ::kill(-run.pid, SIGKILL);
+        ::waitpid(run.pid, &status, 0);
+        break;
+      }
+      ::usleep(10000);
+    }
+  }
+}
 
 bool FingerprintHelper::start(const std::string& command, const std::string& user) {
   if (running() && m_user == user) {
@@ -45,6 +59,9 @@ bool FingerprintHelper::start(const std::string& command, const std::string& use
     const int devNull = ::open("/dev/null", O_RDONLY);
     if (devNull >= 0) {
       ::dup2(devNull, STDIN_FILENO);
+      if (devNull != STDIN_FILENO) {
+        ::close(devNull);
+      }
     }
     ::dup2(fds[1], STDOUT_FILENO);
     ::execl("/bin/sh", "sh", "-c", script.c_str(), "sh", user.c_str(), static_cast<char*>(nullptr));
@@ -63,22 +80,39 @@ bool FingerprintHelper::start(const std::string& command, const std::string& use
 
 void FingerprintHelper::stop() {
   closePipe();
-  if (m_pid > 0) {
-    ::kill(-m_pid, SIGTERM);
-    const auto deadline = std::chrono::steady_clock::now() + kStopGrace;
-    int status = 0;
-    while (::waitpid(m_pid, &status, WNOHANG) == 0) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        ::kill(-m_pid, SIGKILL);
-        ::waitpid(m_pid, &status, 0);
-        break;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    m_pid = -1;
-  }
+  endRun();
   m_user.clear();
   m_buffer.clear();
+}
+
+void FingerprintHelper::endRun() {
+  if (m_pid <= 0) {
+    return;
+  }
+  int status = 0;
+  if (::waitpid(m_pid, &status, WNOHANG) == 0) {
+    // Still there (it may have just closed its output): the whole group goes, the client's trap stops
+    // the unit.
+    ::kill(-m_pid, SIGTERM);
+    m_stopping.push_back({.pid = m_pid, .killAt = std::chrono::steady_clock::now() + kStopGrace});
+  }
+  m_pid = -1;
+}
+
+void FingerprintHelper::reap() {
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(m_stopping, [now](Stopping& run) {
+    int status = 0;
+    const pid_t done = ::waitpid(run.pid, &status, WNOHANG);
+    if (done == run.pid || (done < 0 && errno == ECHILD)) {
+      return true;
+    }
+    if (!run.killed && now >= run.killAt) {
+      ::kill(-run.pid, SIGKILL);
+      run.killed = true;
+    }
+    return false;
+  });
 }
 
 std::vector<std::string> FingerprintHelper::readLines() {
@@ -108,11 +142,7 @@ std::vector<std::string> FingerprintHelper::readLines() {
   m_buffer.erase(0, start);
   if (ended) {
     closePipe();
-    if (m_pid > 0) {
-      int status = 0;
-      ::waitpid(m_pid, &status, 0);
-      m_pid = -1;
-    }
+    endRun();
   }
   return lines;
 }

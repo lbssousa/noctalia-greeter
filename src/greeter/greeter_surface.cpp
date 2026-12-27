@@ -2014,11 +2014,18 @@ void GreeterSurface::showPamPrompt(const std::string& prompt, bool secret) {
 }
 
 std::optional<std::string> GreeterSurface::fingerprintCandidate() const {
-  if (!m_passwordVisible || m_setAtLoginFlow || m_selectedUser >= m_users.size()) {
+  // Not while greetd is busy with a password (the reader would compete with PAM's messages), and only
+  // for a user with exactly one session to go back to: with two, the target would be a guess.
+  if (!m_passwordVisible
+      || m_setAtLoginFlow
+      || m_authenticating
+      || m_secretPromptWaiting
+      || m_selectedUser >= m_users.size()) {
     return std::nullopt;
   }
   const std::string& user = m_users[m_selectedUser];
-  if (!m_openSessionUsers.contains(user)) {
+  const auto it = m_openSessionUsers.find(user);
+  if (it == m_openSessionUsers.end() || it->second != 1) {
     return std::nullopt;
   }
   return user;
@@ -2042,6 +2049,10 @@ void GreeterSurface::setFingerprintEvent(const std::string& event) {
   } else if (event == "exhausted") {
     cue = FingerprintCue::Off;
     status = std::pair{std::string{"Too many fingerprint attempts; use your password"}, true};
+  } else if (event == "failed") {
+    // The finger matched, but that session could not be brought back (it closed, or the switch failed).
+    cue = FingerprintCue::Off;
+    status = std::pair{std::string{"Could not unlock that session; use your password"}, true};
   } else if (event == "matched") {
     cue = FingerprintCue::Ready;
     status = std::pair{std::string{"Unlocking your session…"}, false};
@@ -2080,6 +2091,14 @@ void GreeterSurface::setFingerprintEvent(const std::string& event) {
     updateStatus(status->first, status->second);
     m_statusFromFingerprint = !status->first.empty();
   } else if (cueChanged) {
+    requestLayout();
+  }
+}
+
+void GreeterSurface::refreshOpenSessions() {
+  auto users = greeter::openSessionUsers();
+  if (users != m_openSessionUsers) {
+    m_openSessionUsers = std::move(users);
     requestLayout();
   }
 }

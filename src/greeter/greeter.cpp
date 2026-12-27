@@ -7,6 +7,7 @@
 #include "greeter/greeter_surface.h"
 #include "greeter/greeter_window.h"
 #include "greeter/logind_resume.h"
+#include "greeter/open_sessions.h"
 #include "render/render_context.h"
 #include "render/text/glyph_registry.h"
 #include "ui/controls/input.h"
@@ -75,6 +76,7 @@ bool Greeter::initialize(WaylandClient& client) {
 
   m_greetdClient.setRequestTimeout(std::chrono::seconds(prefs.authRequestTimeoutSec));
   m_fingerprintCommand = prefs.fingerprintUnlockCommand;
+  greeter::setOpenSessionsShown(prefs.showOpenSessions);
 
   Input::setPasswordMaskStyle(
       prefs.passwordMaskStyle == greeter::PasswordMaskStyle::RandomIcons ? Input::PasswordMaskStyle::RandomIcons
@@ -150,7 +152,9 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
 
   LogindResumeMonitor resumeMonitor;
   if (std::getenv("GREETD_SOCK") != nullptr) {
-    (void)resumeMonitor.start([this]() { m_exitRequested = true; });
+    (void)resumeMonitor.start(
+        [this]() { m_exitRequested = true; }, [this](bool active) { onSessionActiveChanged(active); }
+    );
   }
 
   while (!m_exitRequested && !shutdownRequested.load(std::memory_order_relaxed)) {
@@ -430,13 +434,29 @@ void Greeter::setActiveSurface(GreeterSurface* surface) {
   }
 }
 
+void Greeter::onSessionActiveChanged(bool active) {
+  if (active == m_sessionActive) {
+    return;
+  }
+  m_sessionActive = active;
+  if (active) {
+    // Back in front: who has a session open may have changed, and the reader can be offered again.
+    m_fingerprintDoneFor.reset();
+    for (auto& view : m_views) {
+      view.surface->refreshOpenSessions();
+    }
+  }
+}
+
 void Greeter::syncFingerprint() {
+  m_fingerprint.reap();
   GreeterSurface* source = m_activeSurface;
   if (source == nullptr && !m_views.empty()) {
     source = m_views.front().surface.get();
   }
-  const std::optional<std::string> wanted =
-      m_fingerprintCommand.empty() || source == nullptr ? std::nullopt : source->fingerprintCandidate();
+  const std::optional<std::string> wanted = m_fingerprintCommand.empty() || source == nullptr || !m_sessionActive
+      ? std::nullopt
+      : source->fingerprintCandidate();
   if (wanted != m_fingerprintDoneFor) {
     m_fingerprintDoneFor.reset();
   }

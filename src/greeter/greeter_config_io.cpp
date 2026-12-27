@@ -108,7 +108,10 @@ namespace {
   }
 
   [[nodiscard]] bool isKnownAuthKey(std::string_view key) {
-    return key == "allow_empty_password" || key == "request_timeout" || key == "fingerprint_unlock_command";
+    return key == "allow_empty_password"
+        || key == "request_timeout"
+        || key == "fingerprint_unlock_command"
+        || key == "show_open_sessions";
   }
 
   [[nodiscard]] std::optional<std::string> stringValue(const toml::node& node) {
@@ -472,6 +475,12 @@ namespace {
             } else {
               kLog.warn("{}: invalid auth.allow_empty_password value", path.string());
             }
+          } else if (entryView == "show_open_sessions") {
+            if (const auto value = entryNode.value<bool>()) {
+              config.authShowOpenSessions = *value;
+            } else {
+              kLog.warn("{}: invalid auth.show_open_sessions value", path.string());
+            }
           } else if (entryView == "fingerprint_unlock_command") {
             if (const auto value = entryNode.value<std::string>()) {
               config.authFingerprintUnlockCommand = *value;
@@ -776,13 +785,17 @@ namespace {
 
     if (config.authAllowEmptyPassword.has_value()
         || config.authRequestTimeoutSec.has_value()
-        || config.authFingerprintUnlockCommand.has_value()) {
+        || config.authFingerprintUnlockCommand.has_value()
+        || config.authShowOpenSessions.has_value()) {
       toml::table auth;
       if (config.authAllowEmptyPassword.has_value()) {
         auth.insert_or_assign("allow_empty_password", *config.authAllowEmptyPassword);
       }
       if (config.authRequestTimeoutSec.has_value()) {
         auth.insert_or_assign("request_timeout", static_cast<int64_t>(*config.authRequestTimeoutSec));
+      }
+      if (config.authShowOpenSessions.has_value()) {
+        auth.insert_or_assign("show_open_sessions", *config.authShowOpenSessions);
       }
       if (config.authFingerprintUnlockCommand.has_value()) {
         auth.insert_or_assign("fingerprint_unlock_command", *config.authFingerprintUnlockCommand);
@@ -1127,6 +1140,7 @@ namespace greeter::config {
            "[idle] timeout, [cursor] theme/size/path\n";
     out << "# [keyboard] layout/variant/options/numlock, [pointer] accel_profile/accel_speed\n";
     out << "# [auth] allow_empty_password (bool), request_timeout (0-3600 seconds; default 60, 0 disables),\n";
+    out << "# show_open_sessions (bool, padlock on users with a session open; default false),\n";
     out << "# fingerprint_unlock_command (string, run as `command <user>` for a user with an open session)\n";
     out << "# [clock] enabled/position/time_format/date_format/time_font_size/date_font_size\n";
     out << '\n';

@@ -465,6 +465,22 @@ greeter_sessions_lookup_test = executable(
 
 test('greeter-sessions-lookup', greeter_sessions_lookup_test)
 
+greeter_open_session_fingerprint_test = executable(
+  'greeter-open-session-fingerprint-test',
+  sources: files(
+    'tests/greeter_open_session_fingerprint_test.cpp',
+    'src/core/log.cpp',
+    'src/greeter/fingerprint_helper.cpp',
+    'src/greeter/open_sessions.cpp',
+  ),
+  dependencies: [gio_dep],
+  include_directories: include_directories('src'),
+  cpp_args: ['-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-Wshadow'],
+  build_by_default: false,
+)
+
+test('greeter-open-session-fingerprint', greeter_open_session_fingerprint_test)
+
 system_keyboard_config_test = executable(
   'system-keyboard-config-test',
   sources: files(
