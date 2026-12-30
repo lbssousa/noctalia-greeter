@@ -161,6 +161,7 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
     client.repeatTick();
 
     for (auto& view : m_views) {
+      view.surface->expireLogout(m_sessionActive);
       if (view.surface->updateClock()) {
         view.surface->requestLayout();
       }
@@ -339,6 +340,7 @@ void Greeter::syncOutputWindows() {
     view.surface->setOnAuthEnded([this](GreeterSurface* source) { releaseAuthSurface(source); });
     view.surface->setOnGreetdTransportError([this](const GreetdError& error) { onGreetdTransportError(error); });
     view.surface->initialize(m_renderContext.get());
+    view.surface->setKeyboardState(m_client->keyboardSeat());
     view.surface->setSharedAuthBlocked(m_authSurface != nullptr);
     if (m_greetdUnavailable) {
       view.surface->setGreetdUnavailable("Login service is unavailable. Restart greetd.");
@@ -641,6 +643,11 @@ void Greeter::setupInputCallbacks(WaylandClient& client) {
     }
   });
 
+  client.keyboardSeat().setModifiersChanged([this]() {
+    for (auto& view : m_views) {
+      view.surface->setKeyboardState(m_client->keyboardSeat());
+    }
+  });
   client.setKeyboardEventCallback([this](const KeyboardEvent& event) {
     onKeyboardEvent(event.sym, event.utf32, event.modifiers, event.pressed, event.preedit);
   });

@@ -11,6 +11,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <libinput.h>
 #include <limits.h>
 #include <signal.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/timerfd.h>
@@ -276,6 +278,8 @@ struct greeter_server {
   struct wl_listener request_set_cursor;
   struct wl_listener request_set_selection;
   struct wl_listener session_active;
+  struct wl_event_source* layout_source;
+  int layout_fd;
   struct wl_event_source* sigchld_source;
   struct wl_event_source* launch_timer;
   pid_t child_pid;
@@ -2378,6 +2382,37 @@ static void handle_request_set_selection(struct wl_listener* listener, void* dat
   wlr_seat_set_selection(server->seat, event->source, event->serial);
 }
 
+// Only the greeter child inherits this eventfd. Keep all physical keyboards
+// in the same XKB group, preserving their individual modifiers and LEDs.
+static int cycle_layout(int fd, uint32_t mask, void* data) {
+  (void)mask;
+  struct greeter_server* server = data;
+  eventfd_t steps;
+  if (eventfd_read(fd, &steps) != 0 || server->shutting_down) {
+    return 0;
+  }
+  struct wlr_keyboard* active = wlr_seat_get_keyboard(server->seat);
+  if (!active || !active->keymap) {
+    return 0;
+  }
+  const xkb_layout_index_t count = xkb_keymap_num_layouts(active->keymap);
+  if (count < 2) {
+    return 0;
+  }
+  const xkb_layout_index_t group = (xkb_layout_index_t)((active->modifiers.group + steps) % count);
+  struct greeter_keyboard* keyboard;
+  wl_list_for_each(keyboard, &server->keyboards, link) {
+    struct wlr_keyboard* kb = keyboard->wlr_keyboard;
+    if (kb->keymap && group < xkb_keymap_num_layouts(kb->keymap)) {
+      wlr_keyboard_notify_modifiers(kb, kb->modifiers.depressed, kb->modifiers.latched, kb->modifiers.locked, group);
+    }
+  }
+  wlr_seat_set_keyboard(server->seat, active);
+  wlr_seat_keyboard_notify_modifiers(server->seat, &active->modifiers);
+  note_activity(server);
+  return 0;
+}
+
 static int handle_sigchld(int signal, void* data) {
   (void)signal;
   struct greeter_server* server = data;
@@ -2478,6 +2513,11 @@ static bool start_child(struct greeter_server* server, char** argv, bool free_ar
     return false;
   }
   if (server->child_pid == 0) {
+    if (server->layout_source && fcntl(server->layout_fd, F_SETFD, 0) == 0) {
+      char fd[32];
+      snprintf(fd, sizeof(fd), "%d", server->layout_fd);
+      setenv("NOCTALIA_LAYOUT_FD", fd, 1);
+    }
     execvp(argv[0], argv);
     compositor_log_stderr(LOG_ERR, "exec %s failed: %s\n", argv[0], strerror(errno));
     _exit(127);
@@ -2533,6 +2573,11 @@ static void cleanup_server_resources(struct greeter_server* server) {
     return;
   }
 
+  if (server->layout_source) {
+    wl_event_source_remove(server->layout_source);
+    close(server->layout_fd);
+    server->layout_source = NULL;
+  }
   if (server->sigchld_source != NULL) {
     wl_event_source_remove(server->sigchld_source);
     server->sigchld_source = NULL;
@@ -2883,6 +2928,13 @@ int main(int argc, char** argv) {
   }
 
   struct wl_event_loop* loop = wl_display_get_event_loop(server.display);
+  server.layout_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (server.layout_fd >= 0) {
+    server.layout_source = wl_event_loop_add_fd(loop, server.layout_fd, WL_EVENT_READABLE, cycle_layout, &server);
+    if (!server.layout_source) {
+      close(server.layout_fd);
+    }
+  }
   server.sigchld_source = wl_event_loop_add_signal(loop, SIGCHLD, handle_sigchld, &server);
   if (server.idle_timeout_sec > 0) {
     server.idle_timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);

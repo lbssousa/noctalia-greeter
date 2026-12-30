@@ -38,6 +38,7 @@ class ImageNode;
 class RectNode;
 class WallpaperNode;
 
+class WaylandSeat;
 class GreeterSurface {
 public:
   GreeterSurface();
@@ -87,6 +88,8 @@ public:
   void onPointerEvent(float x, float y, std::uint32_t button, bool pressed);
   void onPointerMotion(float x, float y);
   void onPointerAxis(float x, float y, std::uint32_t axis, float axisLines);
+  void expireLogout(bool active);
+  void setKeyboardState(const WaylandSeat& seat);
   void onKeyEvent(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit);
 
   void onThemeChanged();
@@ -252,6 +255,18 @@ private:
   std::string m_unlockUser;
   std::chrono::steady_clock::time_point m_nextProbe{};
   Button* m_backButton = nullptr;
+  void requestLogout();
+  void confirmLogout();
+  Button* m_logoutButton = nullptr;
+  Button* m_confirmLogout = nullptr;
+  std::string m_lockedId;
+  std::string m_logoutId;
+  std::string m_logoutUser;
+  bool m_confirmingLogout = false;
+  std::chrono::steady_clock::time_point m_logoutDeadline{};
+  Label* m_keyboardHint = nullptr;
+  std::string m_keyboardLayout;
+  bool m_capsLock = false;
   Label* m_statusLabel = nullptr;
   // Left of the password field while the fingerprint of the selected user can unlock their session.
   Glyph* m_fingerprintGlyph = nullptr;
@@ -270,6 +285,7 @@ private:
   Label* m_clockTimeLabel = nullptr;
   Label* m_clockDateLabel = nullptr;
   Button* m_shutdownButton = nullptr;
+  Button* m_suspendButton = nullptr;
   Button* m_rebootButton = nullptr;
   Button* m_firmwareButton = nullptr;
   bool m_canRebootToFirmware = false;

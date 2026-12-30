@@ -35,6 +35,8 @@ The greeter works without a mouse.
 | `Ctrl+Backspace` / `Ctrl+Delete` | Delete word-wise in a text field. In the password field, delete everything left or right of the cursor so the masked text does not reveal spaces |
 | `Ctrl+←` / `Ctrl+→` | Move the cursor word-wise in a text field. In the password field, jump to the start or end |
 | `F3` | Open the session picker |
+| `F6` | Cycle through the configured keyboard layouts |
+| `F10` | Confirm an authenticated request to end a locked session |
 | `F7` | Open the color scheme picker |
 | `Ctrl+Alt+F1`–`F12` | Switch to a virtual terminal (TTY) |
 
@@ -51,6 +53,12 @@ the scrollbar thumb, or click its track. Using `↑` / `↓` automatically scrol
 the menu to keep the highlighted item visible.
 
 ---
+
+## Locked sessions
+
+The password form warns when Caps Lock is active. With multiple XKB layouts, click the layout name or press F6 to cycle between them. The power controls include Suspend.
+
+On systems with the matching greetd PAM integration (`/etc/noctalia-end-session`), enter your password or security key PIN and choose **End locked session** instead of pressing Enter. After authentication, click **End session** or press F10. Unsaved work will be lost. Press Esc or wait 15 seconds to cancel. The greeter only offers this action for one unambiguous locked graphical session on the current seat.
 
 ## Keyboard layout
 

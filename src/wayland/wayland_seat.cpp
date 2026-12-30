@@ -608,6 +608,9 @@ void WaylandSeat::handleKeyboardKeymap(
     self->m_composeState = xkb_compose_state_new(self->m_composeTable, XKB_COMPOSE_STATE_NO_FLAGS);
   }
 
+  if (self->m_modifiersChanged) {
+    self->m_modifiersChanged();
+  }
   kLog.info("keyboard: keymap loaded");
 }
 
@@ -728,6 +731,9 @@ void WaylandSeat::handleKeyboardModifiers(
   auto* self = static_cast<WaylandSeat*>(data);
   if (self->m_xkbState != nullptr) {
     xkb_state_update_mask(self->m_xkbState, modsDepressed, modsLatched, modsLocked, 0, 0, group);
+    if (self->m_modifiersChanged) {
+      self->m_modifiersChanged();
+    }
   }
 }
 

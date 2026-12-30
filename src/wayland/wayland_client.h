@@ -65,6 +65,7 @@ public:
   [[nodiscard]] int flush() const;
 
   void setPointerEventCallback(WaylandSeat::PointerEventCallback callback);
+  WaylandSeat& keyboardSeat() { return m_seatHandler; }
   void setKeyboardEventCallback(WaylandSeat::KeyboardEventCallback callback);
   void setOutputsChangedCallback(std::function<void()> callback);
   void setPreferredOutputName(std::optional<std::string> name);

@@ -1,10 +1,9 @@
 #include "greeter/greeter_surface.h"
 
 #include "accounts/accounts_icon.h"
+#include "accounts/userdb.h"
 #include "auth/fido_device.h"
 #include "auth/pam_helper_protocol.h"
-#include "noctalia_home.h"
-#include "accounts/userdb.h"
 #include "core/key_modifiers.h"
 #include "core/key_symbols.h"
 #include "core/log.h"
@@ -17,6 +16,7 @@
 #include "greeter/greeter_window.h"
 #include "greeter/open_sessions.h"
 #include "greeter/power_actions.h"
+#include "noctalia_home.h"
 #include "render/core/renderer.h"
 #include "render/core/texture_manager.h"
 #include "render/render_context.h"
@@ -37,26 +37,58 @@
 #include "ui/controls/search_field.h"
 #include "ui/palette.h"
 #include "ui/style.h"
+#include "wayland/wayland_seat.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <linux/input-event-codes.h>
 #include <nlohmann/json.hpp>
 #include <pwd.h>
 #include <sstream>
 #include <string_view>
+#include <sys/eventfd.h>
 #include <sys/types.h>
+#include <unistd.h>
 #include <unordered_set>
 #include <wayland-client.h>
 
 namespace {
+  int layoutFd() {
+    static const int fd = [] {
+      const char* value = std::getenv("NOCTALIA_LAYOUT_FD");
+      if (!value) {
+        return -1;
+      }
+      int descriptor = -1;
+      const auto end = value + std::strlen(value);
+      const auto result = std::from_chars(value, end, descriptor);
+      if (result.ec != std::errc{}
+          || result.ptr != end
+          || descriptor < 3
+          || fcntl(descriptor, F_SETFD, FD_CLOEXEC) < 0) {
+        return -1;
+      }
+      unsetenv("NOCTALIA_LAYOUT_FD");
+      return descriptor;
+    }();
+    return fd;
+  }
+
+  void cycleLayout() {
+    if (layoutFd() >= 0) {
+      (void)eventfd_write(layoutFd(), 1);
+    }
+  }
+
   constexpr Logger kLog("greeter-surface");
   constexpr const char* kAuthCancelStatus = "Waiting for the previous login attempt to finish...";
   constexpr float kHeaderUserIconBase = 64.0f;
@@ -664,6 +696,27 @@ void GreeterSurface::initialize(RenderContext* context) {
     return ptr;
   };
 
+  m_logoutButton = makePowerButton("logout", ColorRole::Error, ColorRole::OnError, [this] { requestLogout(); });
+  m_logoutButton->setTooltip("End locked session (requires authentication)");
+  m_logoutButton->setVisible(false);
+  m_confirmLogout = makePowerButton("logout", ColorRole::Error, ColorRole::OnError, [this] { confirmLogout(); });
+  m_confirmLogout->setText("End session (F10)");
+  m_confirmLogout->setVisible(false);
+  auto hint = std::make_unique<Label>();
+  hint->setZIndex(6);
+  hint->setMaxLines(1);
+  hint->setOnClick([this](const InputArea::PointerData& data) {
+    if (data.button == BTN_LEFT && !m_keyboardLayout.empty()) {
+      cycleLayout();
+    }
+  });
+  m_keyboardHint = hint.get();
+  m_root.addChild(std::move(hint));
+  m_suspendButton = makePowerButton("moon", ColorRole::Secondary, ColorRole::OnSecondary, [this]() {
+    if (!power::suspend()) {
+      updateStatus("Could not suspend", true);
+    }
+  });
   m_shutdownButton = makePowerButton("power", ColorRole::Error, ColorRole::OnError, []() { power::powerOff(); });
   m_shutdownButton->setTooltip("Shut down");
   m_rebootButton = makePowerButton("reload", ColorRole::Secondary, ColorRole::OnSecondary, []() { power::reboot(); });
@@ -688,12 +741,17 @@ void GreeterSurface::initialize(RenderContext* context) {
       button->setTooltip(fallbackTooltip);
     }
   };
+  applySyncedPowerButton(m_suspendButton, "suspend", "Suspend");
+  // The shell's default action combines lock and suspend. The greeter is already locked.
+  if (power::hasSyncedAction("lock_and_suspend")) {
+    m_suspendButton->setVisible(true);
+  }
   applySyncedPowerButton(m_shutdownButton, "shutdown", "Shut down");
   applySyncedPowerButton(m_rebootButton, "reboot", "Restart");
 
   m_root.setAnimationManager(&m_animations);
   // Keep state changes immediate to avoid hover flicker.
-  for (Button* btn : {m_shutdownButton, m_rebootButton, m_firmwareButton}) {
+  for (Button* btn : {m_shutdownButton, m_rebootButton, m_suspendButton, m_firmwareButton}) {
     if (btn != nullptr) {
       btn->setAnimationManager(nullptr);
     }
@@ -916,6 +974,7 @@ void GreeterSurface::mirrorStateFrom(const GreeterSurface& other) {
   if (m_keyMode != other.m_keyMode) {
     clearPasswordInput();
   }
+  m_lockedId = other.m_lockedId;
   m_unlockUser = other.m_unlockUser;
   m_keyAvailable = other.m_keyAvailable;
   m_keyMode = other.m_keyMode;
@@ -1042,11 +1101,30 @@ void GreeterSurface::onPointerAxis(float x, float y, std::uint32_t axis, float a
   }
 }
 
+void GreeterSurface::setKeyboardState(const WaylandSeat& seat) {
+  const bool caps = seat.lockKeysState().capsLock;
+  const std::string layout = layoutFd() >= 0 && seat.layoutNames().size() > 1 ? seat.currentLayoutName() : "";
+  if (m_capsLock != caps || m_keyboardLayout != layout) {
+    m_keyboardLayout = layout;
+    m_keyboardHint->setHitTestVisible(!layout.empty());
+    m_capsLock = caps;
+    requestLayout();
+  }
+}
+
 void GreeterSurface::onKeyEvent(
     std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit
 ) {
   if (!pressed)
     return;
+  if (m_confirmingLogout) {
+    if (sym == XKB_KEY_F10) {
+      confirmLogout();
+    } else if (KeySymbol::isEscape(sym)) {
+      (void)cancelAuthentication();
+    }
+    return;
+  }
   reconcileKeyboardFocus();
   m_inInputDispatch = true;
   if (!handleNavigationKey(sym, utf32, modifiers)) {
@@ -1315,7 +1393,22 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   const float headerTopPadding = Style::spaceSm();
   const float headerGlyphBlock = headerGlyphSize + Style::spaceMd();
   const float headerToContentGap = Style::spaceLg();
-  const float headerBlockHeight = headerTopPadding + headerGlyphBlock + subtitleGap + headerToContentGap;
+  const bool showHint = m_passwordVisible && !m_confirmingLogout && (m_capsLock || !m_keyboardLayout.empty());
+  m_keyboardHint->setVisible(showHint);
+  float hintHeight = 0;
+  if (showHint) {
+    std::string hint = m_capsLock ? "Caps Lock" : "";
+    if (!m_keyboardLayout.empty()) {
+      hint += (m_capsLock ? "  ·  F6  " : "F6  ") + m_keyboardLayout;
+    }
+    m_keyboardHint->setText(hint);
+    m_keyboardHint->setMaxWidth(panelWidth - 2 * panelPadding);
+    m_keyboardHint->setFontSize(Style::fontSizeCaption());
+    m_keyboardHint->setColor(colorForRole(m_capsLock ? ColorRole::Error : ColorRole::Primary));
+    m_keyboardHint->measure(*renderer);
+    hintHeight = m_keyboardHint->height() + Style::spaceXs();
+  }
+  const float headerBlockHeight = headerTopPadding + headerGlyphBlock + subtitleGap + hintHeight + headerToContentGap;
 
   const float sessionRowH = rowHeight;
   const float sessionRowGap = rowGap;
@@ -1429,6 +1522,9 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   } else {
     m_subtitleLockGlyph->setVisible(false);
   }
+  if (showHint) {
+    m_keyboardHint->setPosition(std::round(panelX + (panelWidth - m_keyboardHint->width()) * 0.5f), headerY);
+  }
   const float contentTop = panelY + panelTopPadding + headerBlockHeight;
 
   if (m_panelDivider != nullptr)
@@ -1488,6 +1584,13 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_schemeSelectLabel->setVisible(false);
   }
 
+  m_logoutButton->setVisible(
+      m_passwordVisible
+      && m_username == m_unlockUser
+      && !m_lockedId.empty()
+      && !m_sharedAuthBlocked
+      && !m_greetdUnavailable
+  );
   layoutPowerButtons(ox, oy, sw, sh);
   layoutClock(ox, oy, sw, sh, panelX, panelY, panelWidth, panelHeight);
 
@@ -1590,6 +1693,16 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_fingerprintGlyph->setVisible(false);
   }
 
+  m_confirmLogout->setVisible(m_confirmingLogout);
+  if (m_confirmingLogout) {
+    m_passwordField->setVisible(false);
+    m_methodButton->setVisible(false);
+    m_loginButton->setVisible(false);
+    m_confirmLogout->setSize(contentWidth, Style::controlHeight());
+    m_confirmLogout->setPosition(contentLeft, contentTop);
+    m_confirmLogout->layout(*renderer);
+  }
+
   const float sessionY = m_passwordVisible ? (contentTop + Style::controlHeight() + sessionRowGap)
                                            : (contentTop + userBlockHeight + sessionRowGap);
   layoutPanelSessionSelector(contentLeft, sessionY, contentWidth, sessionRowH);
@@ -1640,7 +1753,75 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   }
 }
 
+void GreeterSurface::requestLogout() {
+  if (m_confirmingLogout) {
+    (void)cancelAuthentication();
+    return;
+  }
+  if (m_authSessionStarted
+      || m_sharedAuthBlocked
+      || awaitingReply()
+      || m_lockedId.empty()
+      || m_username != m_unlockUser
+      || !m_passwordVisible
+      || m_selectedSetAtLogin) {
+    return;
+  }
+  if (m_password.empty()) {
+    updateStatus("Enter your password or PIN, then select End session", false);
+    return;
+  }
+  if (greeter::lockedSessionId(m_username) != m_lockedId) {
+    updateStatus("The locked session changed", true);
+    return;
+  }
+  m_logoutId = m_lockedId;
+  m_logoutUser = m_username;
+  tryAuthenticate();
+  if (!m_authSessionStarted) {
+    m_logoutId.clear();
+    m_logoutUser.clear();
+  }
+}
+
+void GreeterSurface::expireLogout(bool active) {
+  if (!m_logoutId.empty()
+      && (!active || (m_confirmingLogout && std::chrono::steady_clock::now() >= m_logoutDeadline))) {
+    (void)cancelAuthentication();
+  }
+}
+
+void GreeterSurface::confirmLogout() {
+  if (!m_confirmingLogout || !m_authSessionStarted || awaitingReply() || m_greetdClient == nullptr) {
+    return;
+  }
+  if (m_logoutUser != m_username
+      || m_logoutId.empty()
+      || greeter::lockedSessionId(m_username) != m_logoutId
+      || std::chrono::steady_clock::now() >= m_logoutDeadline) {
+    (void)cancelAuthentication();
+    return;
+  }
+  // Only PAM may terminate the session. Never invoke a desktop command on this path.
+  GreetdSessionCommand cmd;
+  cmd.command = "/run/current-system/sw/bin/true";
+  cmd.environment.push_back({"NOCTALIA_END_SESSION", m_logoutId});
+  m_confirmingLogout = false;
+  if (!m_greetdClient->requestStartSession(cmd)) {
+    reportGreetdTransportError(
+        m_greetdClient->lastError().value_or(GreetdError{GreetdErrorType::Error, "failed to request logout"})
+    );
+    return;
+  }
+  m_pendingReplies.push_back(AuthRequest::StartSession);
+  syncAuthInteractivity();
+  requestLayout();
+}
+
 void GreeterSurface::tryAuthenticate() {
+  if (m_confirmingLogout) {
+    return;
+  }
   // Ignore re-submits while a request is already in flight.
   if (m_greetdClient == nullptr || m_greetdUnavailable || m_sharedAuthBlocked || awaitingReply()) {
     return;
@@ -1768,6 +1949,21 @@ void GreeterSurface::handleGreetdResponse(const GreetdResponse& response) {
         m_onExitRequested();
       }
     } else {
+      if (!m_logoutId.empty()) {
+        if (m_username != m_logoutUser || greeter::lockedSessionId(m_username) != m_logoutId) {
+          (void)cancelAuthentication();
+          return;
+        }
+        clearPasswordInput();
+        m_confirmingLogout = true;
+        m_logoutDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        m_logoutButton->setGlyph("x");
+        m_logoutButton->setTooltip("Cancel (Esc)");
+        updateStatus("Unsaved work will be lost. Esc cancels.", true);
+        syncAuthInteractivity();
+        commitImmediateFrame(true);
+        return;
+      }
       // Auth finished; launch the session.
       beginSessionStart();
     }
@@ -1865,7 +2061,8 @@ void GreeterSurface::postAuthResponse(const std::string& data) {
 }
 
 void GreeterSurface::syncAuthInteractivity() {
-  const bool busy = m_greetdUnavailable || m_sharedAuthBlocked || m_authCancelRequested || awaitingReply();
+  const bool busy =
+      m_confirmingLogout || m_greetdUnavailable || m_sharedAuthBlocked || m_authCancelRequested || awaitingReply();
   if (m_passwordField != nullptr) {
     m_passwordField->setEnabled(!busy);
   }
@@ -1884,6 +2081,8 @@ void GreeterSurface::setSharedAuthBlocked(const bool blocked) {
 }
 
 void GreeterSurface::setGreetdUnavailable(const std::string_view reason) {
+  m_confirmingLogout = false;
+  m_logoutId.clear();
   m_greetdUnavailable = true;
   m_authCancelRequested = false;
   m_authenticating = false;
@@ -1969,6 +2168,7 @@ bool GreeterSurface::cancelAuthentication() {
   if (m_authCancelRequested || (!m_authSessionStarted && !awaitingReply())) {
     return true;
   }
+  m_confirmingLogout = false;
   m_authCancelRequested = true;
   m_authenticating = false;
   m_secretPromptWaiting = false;
@@ -1985,6 +2185,11 @@ bool GreeterSurface::cancelAuthentication() {
 }
 
 bool GreeterSurface::resetAuthSession() {
+  m_logoutId.clear();
+  m_logoutUser.clear();
+  m_confirmingLogout = false;
+  m_logoutButton->setGlyph("logout");
+  m_logoutButton->setTooltip("End locked session (requires authentication)");
   m_setAtLoginFlow = false;
   restorePasswordPrompt();
   if (m_greetdClient != nullptr && m_authSessionStarted) {
@@ -2093,7 +2298,14 @@ void GreeterSurface::refreshUnlockMethods() {
     return;
   }
   m_nextProbe = now + std::chrono::seconds(1);
-  const bool key = !user.empty() && fido_device::connected() && greeter::openSessionUsers(true).contains(user);
+  const std::string locked = user.empty() ? "" : greeter::lockedSessionId(user);
+  const bool key = !locked.empty() && fido_device::connected();
+  static const bool logoutSupported = ::access("/etc/noctalia-end-session", F_OK) == 0;
+  if (logoutSupported && m_lockedId != locked) {
+    m_lockedId = locked;
+    notifyStateChanged();
+    requestLayout();
+  }
   m_homeReady = !user.empty() && noctalia_home::fingerprintAllowed(noctalia_home::state(user.c_str()));
   if (user != m_unlockUser || key != m_keyAvailable) {
     m_unlockUser = user;
@@ -2851,6 +3063,16 @@ void GreeterSurface::rebuildFocusRing() {
     m_focusRing.push_back({m_schemeSelectArea, [this]() { toggleSchemeMenu(); }});
   }
 
+  if (m_logoutButton->visible()) {
+    m_focusRing.push_back({m_logoutButton->inputArea(), [this] { requestLogout(); }});
+  }
+  if (m_suspendButton->visible()) {
+    m_focusRing.push_back({m_suspendButton->inputArea(), [this]() {
+                             if (!power::suspend()) {
+                               updateStatus("Could not suspend", true);
+                             }
+                           }});
+  }
   if (m_firmwareButton != nullptr && m_firmwareButton->inputArea() != nullptr && m_firmwareButton->visible()) {
     m_focusRing.push_back({m_firmwareButton->inputArea(), []() { power::rebootToFirmwareSetup(); }});
   }
@@ -3177,6 +3399,8 @@ void GreeterSurface::layoutPowerButtons(float ox, float oy, float sw, float sh) 
 
   // Handle hidden position
   if (m_powerButtonsPosition == "hidden") {
+    m_logoutButton->setVisible(false);
+    m_suspendButton->setVisible(false);
     m_shutdownButton->setVisible(false);
     m_rebootButton->setVisible(false);
     if (m_firmwareButton != nullptr) {
@@ -3223,26 +3447,13 @@ void GreeterSurface::layoutPowerButtons(float ox, float oy, float sw, float sh) 
     }
   };
 
-  // Determine horizontal placement: right-aligned (default) or left-aligned
-  if (m_powerButtonsPosition == "bottom-left" || m_powerButtonsPosition == "top-left") {
-    // Left-aligned: firmware → reboot → shutdown (left to right)
-    float x = ox + margin;
-    if (m_firmwareButton != nullptr) {
-      place(m_firmwareButton, x);
-      x += size + gap;
-    }
-    place(m_rebootButton, x);
-    x += size + gap;
-    place(m_shutdownButton, x);
-  } else {
-    // Right-aligned (default): shutdown → reboot → firmware (right to left)
-    float x = ox + sw - size - margin;
-    place(m_shutdownButton, x);
-    x -= size + gap;
-    place(m_rebootButton, x);
-    if (m_firmwareButton != nullptr) {
-      x -= size + gap;
-      place(m_firmwareButton, x);
+  const bool left = m_powerButtonsPosition == "bottom-left" || m_powerButtonsPosition == "top-left";
+  float x = left ? ox + margin : ox + sw - size - margin;
+  for (Button* button :
+       {m_shutdownButton, m_rebootButton, m_suspendButton, m_firmwareButton, m_logoutButton}) {
+    if (button != nullptr && button->visible()) {
+      place(button, x);
+      x += left ? size + gap : -(size + gap);
     }
   }
 }
@@ -3686,6 +3897,10 @@ bool GreeterSurface::handleNavigationKey(std::uint32_t sym, std::uint32_t utf32,
   const bool shift = (modifiers & KeyMod::Shift) != 0;
   const bool backward = shift || sym == XKB_KEY_ISO_Left_Tab;
 
+  if (sym == XKB_KEY_F6 && !m_keyboardLayout.empty()) {
+    cycleLayout();
+    return true;
+  }
   // F3 / F7 jump straight to the session / color-scheme menus from anywhere
   // (even from inside the password field or with another menu open).
   if (KeySymbol::isF3(sym)) {

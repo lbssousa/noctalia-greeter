@@ -7,6 +7,7 @@
 namespace power {
 
   bool powerOff();
+  bool suspend();
   bool reboot();
   bool rebootToFirmwareSetup();
   [[nodiscard]] bool canRebootToFirmwareSetup();

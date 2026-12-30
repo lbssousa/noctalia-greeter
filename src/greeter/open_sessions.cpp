@@ -86,7 +86,7 @@ namespace greeter {
 
   bool openSessionsShown() { return g_shown; }
 
-  std::map<std::string, std::size_t> openSessionUsers(bool lockedOnly) {
+  static std::vector<SessionSummary> readSessions() {
     if (!g_shown) {
       return {};
     }
@@ -130,19 +130,46 @@ namespace greeter {
       SessionSummary session;
       session.user = user;
       session.seat = sessionSeat;
-      if (readSession(bus, path, timeoutMs, session) && (!lockedOnly || session.locked)) {
-        sessions.push_back(std::move(session));
+      session.id = id;
+      if (!readSession(bus, path, timeoutMs, session)) {
+        complete = false;
+        break;
       }
+      sessions.push_back(std::move(session));
     }
     g_variant_iter_free(iter);
     g_variant_unref(reply);
     g_object_unref(bus);
     if (!complete) {
       // A partial count could make two sessions look like one: nothing rather than a wrong target.
-      kLog.warn("logind took too long to list the open sessions");
+      kLog.warn("could not read all logind sessions");
       return {};
     }
-    return countResumableSessions(sessions, seat);
+    return sessions;
+  }
+
+  std::string
+  uniqueLockedSession(const std::vector<SessionSummary>& sessions, std::string_view user, std::string_view seat) {
+    const SessionSummary* target = nullptr;
+    for (const auto& session : sessions) {
+      if (session.user == user && isResumableSession(session, seat)) {
+        if (target != nullptr) {
+          return {};
+        }
+        target = &session;
+      }
+    }
+    return target && target->locked ? target->id : std::string{};
+  }
+
+  std::string lockedSessionId(std::string_view user) { return uniqueLockedSession(readSessions(), user, ownSeat()); }
+
+  std::map<std::string, std::size_t> openSessionUsers(bool lockedOnly) {
+    auto sessions = readSessions();
+    if (lockedOnly) {
+      std::erase_if(sessions, [](const SessionSummary& session) { return !session.locked; });
+    }
+    return countResumableSessions(sessions, ownSeat());
   }
 
 } // namespace greeter

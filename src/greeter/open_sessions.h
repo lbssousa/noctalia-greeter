@@ -17,11 +17,17 @@ namespace greeter {
     std::string type;
     bool remote = true;
     bool locked = false;
+    std::string id;
   };
 
   // A session one can go back to from this greeter: class "user", local, graphical (wayland or x11),
   // still there (active or online), on `seat`. A text login on a VT is not one.
   [[nodiscard]] bool isResumableSession(const SessionSummary& session, std::string_view seat);
+
+  // A destructive operation needs a unique target, even if only one session is locked.
+  [[nodiscard]] std::string
+  uniqueLockedSession(const std::vector<SessionSummary>& sessions, std::string_view user, std::string_view seat);
+  [[nodiscard]] std::string lockedSessionId(std::string_view user);
 
   // How many resumable sessions each user has on `seat`.
   [[nodiscard]] std::map<std::string, std::size_t>

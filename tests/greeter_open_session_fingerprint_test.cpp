@@ -23,11 +23,31 @@ namespace {
   }
 
   greeter::SessionSummary graphical(const std::string& user, const std::string& seat = "seat0") {
-    return {.user = user, .seat = seat, .sessionClass = "user", .state = "online", .type = "wayland", .remote = false};
+    return {
+        .user = user,
+        .seat = seat,
+        .sessionClass = "user",
+        .state = "online",
+        .type = "wayland",
+        .remote = false,
+        .id = "42"
+    };
   }
 
   void sessionPolicy() {
     using greeter::isResumableSession;
+    using greeter::uniqueLockedSession;
+    auto target = graphical("alice");
+    check(uniqueLockedSession({target}, "alice", "seat0").empty(), "unlocked session cannot be terminated");
+    target.locked = true;
+    check(uniqueLockedSession({target}, "alice", "seat0") == "42", "return the exact locked session ID");
+    check(uniqueLockedSession({target}, "bob", "seat0").empty(), "reject another account");
+    check(uniqueLockedSession({target}, "alice", "seat1").empty(), "reject another seat");
+    auto second = graphical("alice");
+    second.id = "43";
+    check(uniqueLockedSession({target, second}, "alice", "seat0").empty(), "reject ambiguous sessions");
+    target.remote = true;
+    check(uniqueLockedSession({target}, "alice", "seat0").empty(), "reject remote logout");
     check(isResumableSession(graphical("alice"), "seat0"), "a local wayland session counts");
     auto x11 = graphical("alice");
     x11.type = "x11";

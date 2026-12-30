@@ -241,6 +241,12 @@ namespace power {
     );
   }
 
+  bool suspend() {
+    return runSyncedOrFallback(
+        "suspend", {{"systemctl", "--no-block", "--no-ask-password", "--check-inhibitors=yes", "suspend"}}
+    );
+  }
+
   bool reboot() {
     return runSyncedOrFallback(
         "reboot",

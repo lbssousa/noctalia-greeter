@@ -1,10 +1,13 @@
 #pragma once
 
+#include "core/key_modifiers.h"
+
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct wl_array;
@@ -39,13 +42,6 @@ struct PointerEvent {
   float axisLines = 0.0f;
 };
 
-namespace KeyMod {
-  inline constexpr std::uint32_t Shift = 1u << 0;
-  inline constexpr std::uint32_t Ctrl = 1u << 1;
-  inline constexpr std::uint32_t Alt = 1u << 2;
-  inline constexpr std::uint32_t Super = 1u << 3;
-} // namespace KeyMod
-
 struct KeyboardEvent {
   std::uint32_t sym = 0;       // XKB keysym
   std::uint32_t utf32 = 0;     // Unicode codepoint (0 for non-printable keys)
@@ -75,6 +71,7 @@ public:
   using PointerEventCallback = std::function<void(const PointerEvent&)>;
   using KeyboardEventCallback = std::function<void(const KeyboardEvent&)>;
 
+  void setModifiersChanged(std::function<void()> callback) { m_modifiersChanged = std::move(callback); }
   void bind(wl_seat* seat);
   void setCursorShapeManager(wp_cursor_shape_manager_v1* manager);
   void setPointerEventCallback(PointerEventCallback callback);
@@ -184,6 +181,7 @@ private:
   xkb_state* m_xkbState = nullptr;
   xkb_compose_table* m_composeTable = nullptr;
   xkb_compose_state* m_composeState = nullptr;
+  std::function<void()> m_modifiersChanged;
   KeyboardEventCallback m_keyboardEventCallback;
 
   // Key repeat
