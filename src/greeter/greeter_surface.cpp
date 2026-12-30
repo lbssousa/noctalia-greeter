@@ -1,6 +1,8 @@
 #include "greeter/greeter_surface.h"
 
 #include "accounts/accounts_icon.h"
+#include "auth/fido_device.h"
+#include "auth/pin_prompt.h"
 #include "core/key_modifiers.h"
 #include "core/key_symbols.h"
 #include "core/log.h"
@@ -493,6 +495,14 @@ void GreeterSurface::initialize(RenderContext* context) {
   });
   m_root.addChild(std::move(schemeArea));
 
+  auto method = std::make_unique<Button>();
+  method->setVariant(ButtonVariant::Primary);
+  method->setContentAlign(ButtonContentAlign::Center);
+  method->setOnClick([this] { toggleUnlockMethod(); });
+  m_methodButton = method.get();
+  method->setZIndex(6);
+  m_root.addChild(std::move(method));
+
   auto loginBtn = std::make_unique<Button>();
   loginBtn->setGlyph("arrow-right");
   loginBtn->setGlyphSize(16.0f);
@@ -863,6 +873,15 @@ void GreeterSurface::mirrorStateFrom(const GreeterSurface& other) {
   m_selectedScheme = other.m_selectedScheme;
   m_passwordVisible = other.m_passwordVisible;
   m_username = other.m_username;
+  if (m_keyMode != other.m_keyMode) {
+    clearPasswordInput();
+  }
+  m_unlockUser = other.m_unlockUser;
+  m_keyAvailable = other.m_keyAvailable;
+  m_keyMode = other.m_keyMode;
+  if (!m_secretPromptWaiting) {
+    restorePasswordPrompt();
+  }
   m_status = other.m_status;
   m_statusIsError = other.m_statusIsError;
   m_statusFromFingerprint = other.m_statusFromFingerprint;
@@ -1447,6 +1466,25 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   m_backButton->setRadius(buttonRadius);
   m_passwordField->setVisible(showPasswordStep);
   m_loginButton->setVisible(showPasswordStep);
+  m_methodButton->setVisible(showPasswordStep && m_keyAvailable);
+  if (showPasswordStep && m_keyAvailable) {
+    m_methodButton->setGlyph(m_keyMode ? "password" : "key");
+    m_methodButton->setTooltip(m_keyMode ? "Use password" : "Use security key");
+    m_methodButton->setGlyphSize(Style::fontSizeTitle());
+    m_methodButton->setRadius(buttonRadius);
+    m_methodButton->setSize(buttonWidth, buttonWidth);
+    m_methodButton->setPosition(contentLeft + inputWidth - buttonWidth, contentTop);
+    m_methodButton->layout(*renderer);
+    // Center the ink bounds, as for the adjacent login button.
+    if (Glyph* glyph = m_methodButton->glyph()) {
+      const auto m = renderer->measureGlyph(glyph->codepoint(), glyph->fontSize());
+      glyph->setPosition(
+          std::round((m_methodButton->width() - m.left - m.right) * 0.5f),
+          std::round((m_methodButton->height() - m.top - m.bottom) * 0.5f)
+      );
+      glyph->setSize(std::max(m.right - m.left, 1.0f), std::max(m.bottom - m.top, 1.0f));
+    }
+  }
   m_backButton->setVisible(showBackButton);
   if (showPasswordStep) {
     if (showBackButton) {
@@ -1485,7 +1523,8 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
           std::round(contentTop + Style::controlHeight() * 0.5f - (metrics.top + metrics.bottom) * 0.5f)
       );
     }
-    m_passwordField->setSize(inputWidth - fingerprintW - fingerprintGap, 0.0f);
+    const float methodWidth = m_keyAvailable ? buttonWidth + gap : 0.0f;
+    m_passwordField->setSize(inputWidth - fingerprintW - fingerprintGap - methodWidth, 0.0f);
     m_passwordField->setPosition((contentLeft + fingerprintW + fingerprintGap), (contentTop));
     m_passwordField->layout(*renderer);
 
@@ -1625,8 +1664,8 @@ bool GreeterSurface::submitPassword(const std::string& password) {
     commitImmediateFrame(false);
     return true;
   }
-  if (password.empty() && !m_allowEmptyPassword) {
-    updateStatus("Enter a password", true);
+  if (password.empty() && (m_keyMode || !m_allowEmptyPassword)) {
+    updateStatus(m_keyMode ? "Enter a PIN" : "Enter a password", true);
     commitImmediateFrame(false);
     return true;
   }
@@ -1807,6 +1846,26 @@ void GreeterSurface::handleAuthMessage(const GreetdAuthMessage& message) {
     return;
   }
 
+#ifdef NOCTALIA_SECURITY_KEY
+  if (message.type == GreetdAuthMessageType::Visible && message.message == "Noctalia unlock method") {
+    const bool resume = m_passwordVisible && m_openSessionUsers.contains(m_username);
+    postAuthResponse(m_keyMode ? "key" : resume ? "password" : "login");
+    return;
+  }
+
+  // Never spend a token attempt on a password, or send a PIN as a password.
+  const bool pin = pam_helper::isPinPrompt(message.message);
+  if (pin != m_keyMode || (pin && message.type != GreetdAuthMessageType::Secret)) {
+    (void)cancelAuthentication();
+    return;
+  }
+  if (m_hasPendingResponse && ((pin && m_pendingResponse.empty()) || message.type != GreetdAuthMessageType::Secret)) {
+    m_hasPendingResponse = false;
+    m_pendingResponse.clear();
+    clearPasswordInput();
+  }
+
+#endif
   // Secret / Visible prompt. Answer with already-submitted input if we have it
   // (empty is allowed), otherwise surface the prompt and wait for the user.
   if (m_hasPendingResponse) {
@@ -2018,6 +2077,16 @@ bool GreeterSurface::resetAuthSession() {
   return true;
 }
 
+void GreeterSurface::toggleUnlockMethod() {
+  if (m_sharedAuthBlocked || (m_authSessionStarted && !cancelAuthentication())) {
+    return;
+  }
+  clearPasswordInput();
+  m_keyMode = !m_keyMode;
+  restorePasswordPrompt();
+  notifyStateChanged();
+}
+
 void GreeterSurface::clearPasswordInput() {
   m_password.clear();
   if (m_passwordField != nullptr) {
@@ -2066,6 +2135,33 @@ void GreeterSurface::updateStatus(const std::string& text, bool isError) {
     m_statusLabel->setColor(colorForRole(isError ? ColorRole::Error : ColorRole::OnSurfaceVariant));
   }
   requestLayout();
+}
+
+void GreeterSurface::refreshUnlockMethods() {
+#ifdef NOCTALIA_SECURITY_KEY
+  if (m_autoStartPam || m_authSessionStarted || m_sharedAuthBlocked || m_authCancelRequested) {
+    return;
+  }
+  const auto it = m_openSessionUsers.find(m_username);
+  const std::string user =
+      m_passwordVisible && it != m_openSessionUsers.end() && it->second == 1 ? m_username : std::string{};
+  const auto now = std::chrono::steady_clock::now();
+  if (user == m_unlockUser && now < m_nextProbe) {
+    return;
+  }
+  m_nextProbe = now + std::chrono::seconds(1);
+  const bool key = !user.empty() && fido_device::connected() && greeter::openSessionUsers(true).contains(user);
+  if (user != m_unlockUser || key != m_keyAvailable) {
+    if (user != m_unlockUser || m_keyMode) {
+      clearPasswordInput();
+    }
+    m_unlockUser = user;
+    m_keyAvailable = key;
+    m_keyMode = key && m_password.empty();
+    restorePasswordPrompt();
+    notifyStateChanged();
+  }
+#endif
 }
 
 std::optional<std::string> GreeterSurface::fingerprintCandidate() const {
@@ -2137,10 +2233,7 @@ void GreeterSurface::setFingerprintEvent(const std::string& event) {
   const bool cueChanged = cue != m_fingerprintCue;
   m_fingerprintCue = cue;
   if (m_passwordField != nullptr && !m_secretPromptWaiting) {
-    m_passwordField->setPlaceholder(
-        cue == FingerprintCue::Hidden || cue == FingerprintCue::Off ? kPasswordPlaceholder
-                                                                    : kPasswordOrFingerprintPlaceholder
-    );
+    restorePasswordPrompt();
   }
   // A PAM message (a failed password, a prompt) is not overwritten by the reader's "ready".
   if (status.has_value() && (m_statusFromFingerprint || m_status.empty() || !status->first.empty())) {
@@ -2157,6 +2250,21 @@ void GreeterSurface::refreshOpenSessions() {
     m_openSessionUsers = std::move(users);
     requestLayout();
   }
+}
+
+void GreeterSurface::restorePasswordPrompt() {
+  if (m_passwordField == nullptr) {
+    return;
+  }
+  const bool fingerprintOffered =
+      m_fingerprintCue == FingerprintCue::Ready || m_fingerprintCue == FingerprintCue::Error;
+  if (m_keyMode) {
+    m_passwordField->setPlaceholder(fingerprintOffered ? "Key PIN or fingerprint" : "Security key PIN");
+  } else {
+    m_passwordField->setPlaceholder(fingerprintOffered ? kPasswordOrFingerprintPlaceholder : kPasswordPlaceholder);
+  }
+  m_passwordField->setPasswordMode(true);
+  requestLayout();
 }
 
 void GreeterSurface::loadUsers() {
@@ -2740,6 +2848,9 @@ void GreeterSurface::rebuildFocusRing() {
   if (m_passwordVisible) {
     if (m_passwordField != nullptr && m_passwordField->inputArea() != nullptr) {
       m_focusRing.push_back({m_passwordField->inputArea(), {}});
+    }
+    if (m_keyAvailable && m_methodButton->inputArea()) {
+      m_focusRing.push_back({m_methodButton->inputArea(), [this] { toggleUnlockMethod(); }});
     }
     if (m_loginButton != nullptr && m_loginButton->inputArea() != nullptr) {
       m_focusRing.push_back({m_loginButton->inputArea(), [this]() { tryAuthenticate(); }});

@@ -16,6 +16,7 @@ namespace greeter {
     std::string state;
     std::string type;
     bool remote = true;
+    bool locked = false;
   };
 
   // A session one can go back to from this greeter: class "user", local, graphical (wayland or x11),
@@ -34,6 +35,7 @@ namespace greeter {
   // the user list marks them with a padlock, and the fingerprint can unlock that session instead of
   // starting a new one, but only when there is exactly one (it is unambiguous). Synchronous, bounded
   // by a short budget for all logind calls together; empty without logind or when not shown.
-  [[nodiscard]] std::map<std::string, std::size_t> openSessionUsers();
+  // With lockedOnly, require a positive LockedHint from logind.
+  [[nodiscard]] std::map<std::string, std::size_t> openSessionUsers(bool lockedOnly = false);
 
 } // namespace greeter

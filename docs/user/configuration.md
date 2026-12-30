@@ -210,3 +210,19 @@ Set either format to an empty string to hide only that line, or set `enabled = f
 Use the maintained [full `greeter.toml` example](https://github.com/noctalia-dev/noctalia-greeter/blob/main/examples/greeter.toml) as the canonical reference. Copy it to `/var/lib/noctalia-greeter/greeter.toml`, then remove the values you do not want to override.
 
 Restart greetd after changing startup, output, input, or idle settings. Appearance and picker state are otherwise read the next time the greeter starts.
+
+## Security keys for locked sessions
+
+Build with `-Dsecurity_key=true` only if your greetd PAM stack implements the
+unlock method conversation below. The option is off by default. Enable
+`[auth].show_open_sessions` and leave `auto_start_pam` disabled.
+
+The first login uses a password. With exactly one open graphical session on
+this seat, a locked session and a connected FIDO2 key, the greeter offers a PIN
+field. Enter the PIN and touch the key, or select **Use password**. Changing
+methods clears the field. Detecting a device does not establish ownership.
+
+PAM must ask the visible question `Noctalia unlock method` before requesting
+a secret. The greeter answers `login`, `password` or `key`. The key path must
+request a secret with the word `PIN` in the prompt. PAM must independently
+verify the credential and session eligibility.

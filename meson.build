@@ -13,6 +13,10 @@ project('noctalia-greeter', ['c', 'cpp'],
 
 cc  = meson.get_compiler('c')
 cpp = meson.get_compiler('cpp')
+if get_option('security_key')
+  add_project_arguments('-DNOCTALIA_SECURITY_KEY', language: 'cpp')
+endif
+
 
 if get_option('buildtype') == 'release'
   add_project_arguments(
@@ -173,6 +177,7 @@ _greeter_sources = files(
   'src/greeter/greeter_preferences.cpp',
   'src/greeter/greeter_sessions.cpp',
   'src/greeter/greeter_surface.cpp',
+  'src/auth/fido_device.cpp',
   'src/greeter/greeter_window.cpp',
   'src/greeter/logind_resume.cpp',
   'src/greeter/open_sessions.cpp',
@@ -693,3 +698,11 @@ test(
   wallpaper_program_pixel_test,
   env: ['LIBGL_ALWAYS_SOFTWARE=1'],
 )
+
+security_key_probe_test = executable(
+  'security-key-probe-test',
+  sources: files('tests/security_key_probe_test.cpp', 'src/auth/fido_device.cpp'),
+  include_directories: include_directories('src'),
+  build_by_default: false,
+)
+test('security-key-probe', security_key_probe_test)

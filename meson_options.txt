@@ -4,3 +4,5 @@ option(
   value: false,
   description: 'Optimize for the build machine CPU; output may not be portable',
 )
+
+option('security_key', type: 'boolean', value: false, description: 'Enable the greetd unlock method PAM conversation')

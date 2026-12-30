@@ -87,6 +87,8 @@ public:
   // Text currently shown on this surface's status line.
   [[nodiscard]] const std::string& statusText() const noexcept { return m_status; }
 
+  void refreshUnlockMethods();
+
   // The user whose open session a fingerprint may unlock right now: on the password step (not the one
   // that sets a first password), with a session open on this seat.
   [[nodiscard]] std::optional<std::string> fingerprintCandidate() const;
@@ -134,6 +136,8 @@ private:
   void onAuthError(const GreetdError& error);
   void reportGreetdTransportError(const GreetdError& error);
   [[nodiscard]] bool resetAuthSession();
+  void restorePasswordPrompt();
+  void toggleUnlockMethod();
   void clearPasswordInput();
   void updateStatus(const std::string& text, bool isError);
   void toggleUserMenu();
@@ -254,6 +258,11 @@ private:
   InputArea* m_schemeSelectArea = nullptr;
   Input* m_passwordField = nullptr;
   Button* m_loginButton = nullptr;
+  Button* m_methodButton = nullptr;
+  bool m_keyAvailable = false;
+  bool m_keyMode = false;
+  std::string m_unlockUser;
+  std::chrono::steady_clock::time_point m_nextProbe{};
   Button* m_backButton = nullptr;
   Label* m_statusLabel = nullptr;
   // Left of the password field while the fingerprint of the selected user can unlock their session.
