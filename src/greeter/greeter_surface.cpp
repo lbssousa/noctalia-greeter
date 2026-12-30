@@ -1812,6 +1812,10 @@ void GreeterSurface::handleAuthMessage(const GreetdAuthMessage& message) {
 
   // Never spend a token attempt on a password, or send a PIN as a password.
   const bool pin = pam_helper::isPinPrompt(message.message);
+  if (pin && !m_keyMode) {
+    (void)cancelAuthentication();
+    return;
+  }
   if (m_hasPendingResponse && (pin != m_keyMode || (pin && m_pendingResponse.empty())
                                || message.type != GreetdAuthMessageType::Secret)) {
     m_hasPendingResponse = false;
@@ -2082,7 +2086,7 @@ void GreeterSurface::refreshUnlockMethods() {
     return;
   }
   m_nextProbe = now + std::chrono::seconds(1);
-  const bool key = !user.empty() && fido_device::connected();
+  const bool key = !user.empty() && fido_device::connected() && greeter::openSessionUsers(true).contains(user);
   m_homeReady = !user.empty() && noctalia_home::fingerprintAllowed(noctalia_home::state(user.c_str()));
   if (user != m_unlockUser || key != m_keyAvailable) {
     m_unlockUser = user;

@@ -51,6 +51,8 @@ namespace {
     session.sessionClass = stringProperty(props, "Class");
     session.state = stringProperty(props, "State");
     session.type = stringProperty(props, "Type");
+    gboolean locked = FALSE;
+    session.locked = g_variant_lookup(props, "LockedHint", "b", &locked) && locked;
     gboolean remote = TRUE;
     session.remote = !g_variant_lookup(props, "Remote", "b", &remote) || remote != FALSE;
     g_variant_unref(props);
@@ -84,7 +86,7 @@ namespace greeter {
 
   bool openSessionsShown() { return g_shown; }
 
-  std::map<std::string, std::size_t> openSessionUsers() {
+  std::map<std::string, std::size_t> openSessionUsers(bool lockedOnly) {
     if (!g_shown) {
       return {};
     }
@@ -128,7 +130,7 @@ namespace greeter {
       SessionSummary session;
       session.user = user;
       session.seat = sessionSeat;
-      if (readSession(bus, path, timeoutMs, session)) {
+      if (readSession(bus, path, timeoutMs, session) && (!lockedOnly || session.locked)) {
         sessions.push_back(std::move(session));
       }
     }
