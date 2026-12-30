@@ -1522,6 +1522,13 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_methodButton->setSize(buttonWidth, buttonWidth);
     m_methodButton->setPosition(contentLeft + inputWidth - buttonWidth, contentTop);
     m_methodButton->layout(*renderer);
+    // Center the ink bounds, as for the adjacent login button.
+    if (Glyph* glyph = m_methodButton->glyph()) {
+      const auto m = renderer->measureGlyph(glyph->codepoint(), glyph->fontSize());
+      glyph->setPosition(std::round((m_methodButton->width() - m.left - m.right) * 0.5f),
+                         std::round((m_methodButton->height() - m.top - m.bottom) * 0.5f));
+      glyph->setSize(std::max(m.right - m.left, 1.0f), std::max(m.bottom - m.top, 1.0f));
+    }
   }
   m_backButton->setVisible(showBackButton);
   if (showPasswordStep) {
