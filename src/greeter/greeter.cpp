@@ -456,6 +456,9 @@ void Greeter::syncFingerprint() {
   if (source == nullptr && !m_views.empty()) {
     source = m_views.front().surface.get();
   }
+  if (source && m_sessionActive) {
+    source->refreshUnlockMethods();
+  }
   const std::optional<std::string> wanted = m_fingerprintCommand.empty() || source == nullptr || !m_sessionActive
       ? std::nullopt
       : source->fingerprintCandidate();

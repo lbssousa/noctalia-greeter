@@ -172,6 +172,7 @@ _greeter_sources = files(
   'src/greeter/greeter_preferences.cpp',
   'src/greeter/greeter_sessions.cpp',
   'src/greeter/greeter_surface.cpp',
+  'src/auth/fido_device.cpp',
   'src/greeter/greeter_window.cpp',
   'src/greeter/logind_resume.cpp',
   'src/greeter/open_sessions.cpp',
